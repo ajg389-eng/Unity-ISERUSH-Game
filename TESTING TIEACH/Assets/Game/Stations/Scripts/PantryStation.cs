@@ -16,7 +16,7 @@ public partial class PantryStation : MonoBehaviour
     [Tooltip("Total time for one pantry operation.")]
     [Min(0f)] public float processTimeSeconds = 0f;
     [Tooltip("Maximum amount of its assigned ingredient this pantry can dispense per minute.")]
-    [Min(0.1f)] public float maxOutputPerMinute = StationNode.MaximumStationOutputPerMinute;
+    [Min(0.1f)] public float maxOutputPerMinute = StationNode.MaximumSourceOutputPerMinute;
     public Vector3 interactionOffset = Vector3.zero;
 
     [System.NonSerialized] float outputTokens;
@@ -29,7 +29,7 @@ public partial class PantryStation : MonoBehaviour
         {
             StationNode node = GetComponent<StationNode>();
             float ratedOutput = Mathf.Min(Mathf.Max(0f, maxOutputPerMinute),
-                StationNode.MaximumStationOutputPerMinute);
+                StationNode.MaximumSourceOutputPerMinute);
             return ratedOutput
                 * (node != null ? node.ProductionRateMultiplier : 1f);
         }

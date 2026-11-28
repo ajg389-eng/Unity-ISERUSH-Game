@@ -193,8 +193,13 @@ public class PurchaseUndoManager : MonoBehaviour
             return true;
         }
         ItemDefinition practiceItem = placed.GetComponent<PlacedBuildItem>()?.itemDefinition;
-        return practiceRefund.HasValue && practiceItem != null
-            && UndoStation(new StationRecord { item = practiceItem, placed = placed, paid = practiceRefund.Value });
+        if (practiceRefund.HasValue && practiceItem != null
+            && UndoStation(new StationRecord { item = practiceItem, placed = placed, paid = practiceRefund.Value }))
+            return true;
+
+        // Deletion is a build action. Purchase history only determines whether
+        // the player receives a refund, because older saves may not have it.
+        return RemovePlacedStation(placed);
     }
 
     public void RecordFloorExpand(int addWidth, int addHeight, int paid)

@@ -157,16 +157,6 @@ public class BuildPlacer : MonoBehaviour
         postTutorialActionMenu = PostTutorialStationActionMenu.EnsureFor(this);
     }
 
-    void LateUpdate()
-    {
-        PlayerUIVisibilityToggle.SetStationMoveHidden(this, IsDragging && !PauseMenuUI.IsOpen);
-    }
-
-    void OnDisable()
-    {
-        PlayerUIVisibilityToggle.SetStationMoveHidden(this, false);
-    }
-
     void Update()
     {
         // The action bar is independent of placement/input processing. Keep it
@@ -1553,7 +1543,7 @@ public class BuildPlacer : MonoBehaviour
         }
 
         if (deleted == 0)
-            ShowStationActionMessage("This station has no refundable purchase record");
+            ShowStationActionMessage("Unable to delete this station");
         else
             Sfx.Play(SfxId.BuildPlace);
         actionBar?.Refresh();

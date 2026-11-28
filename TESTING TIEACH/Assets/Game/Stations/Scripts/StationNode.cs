@@ -83,6 +83,7 @@ public class StationNode : MonoBehaviour
 {
     public const float ProductionRateStepPerMinute = 1f;
     public const float MaximumStationOutputPerMinute = 5f;
+    public const float MaximumSourceOutputPerMinute = 10f;
     public const float DefaultTargetOutputPerMinute = 5f;
     public const float MinimumProductionRatePercent = 1f;
     public const float MaximumProductionRatePercent = 100f;
@@ -310,8 +311,13 @@ public class StationNode : MonoBehaviour
     {
         float uncappedOutputRate = Mathf.Max(0f, output);
         bool rateControlled = SupportsProductionRateControl;
+        bool stockedSource = GetComponent<FreezerStation>() != null
+            || GetComponent<PantryStation>() != null;
+        float maximumOutputRate = stockedSource
+            ? MaximumSourceOutputPerMinute
+            : MaximumStationOutputPerMinute;
         baseOutputAmountPerMinute = rateControlled
-            ? Mathf.Min(uncappedOutputRate, MaximumStationOutputPerMinute)
+            ? Mathf.Min(uncappedOutputRate, maximumOutputRate)
             : uncappedOutputRate;
         float capacityScale = uncappedOutputRate > 0.001f
             ? baseOutputAmountPerMinute / uncappedOutputRate
@@ -325,7 +331,10 @@ public class StationNode : MonoBehaviour
                 * ProductionRateStepPerMinute;
             if (maximumWholeRate <= 0.001f)
                 maximumWholeRate = baseOutputAmountPerMinute;
-            float defaultTarget = Mathf.Min(DefaultTargetOutputPerMinute, maximumWholeRate);
+            float desiredDefaultRate = stockedSource
+                ? MaximumSourceOutputPerMinute
+                : DefaultTargetOutputPerMinute;
+            float defaultTarget = Mathf.Min(desiredDefaultRate, maximumWholeRate);
             productionRatePercent = Mathf.Clamp(defaultTarget / baseOutputAmountPerMinute * 100f,
                 MinimumProductionRatePercent, MaximumProductionRatePercent);
         }

@@ -122,11 +122,6 @@ public class HeatLampStation : MonoBehaviour, IStationBuffer
     {
         StationItemVisualUtility.FindMarkers(transform, foodDisplaySlots);
         maxCapacity = foodDisplaySlots.Count > 0 ? foodDisplaySlots.Count : FixedCapacity;
-        if (Instance != null && Instance != this)
-        {
-            Debug.LogWarning("Multiple HeatLampStation objects; using the newest.", this);
-        }
-        Instance = this;
 
         var leftover = transform.Find("HeatLampInventoryLabel");
         if (leftover != null)
@@ -135,9 +130,10 @@ public class HeatLampStation : MonoBehaviour, IStationBuffer
 
     void OnEnable()
     {
-        Instance = this;
         if (!activeStations.Contains(this))
             activeStations.Add(this);
+        if (Instance == null || !Instance.isActiveAndEnabled)
+            Instance = this;
         ProductionManager.Instance?.InvalidateStationCache();
         RefreshFoodDisplay();
     }
@@ -147,7 +143,7 @@ public class HeatLampStation : MonoBehaviour, IStationBuffer
         activeStations.Remove(this);
         ProductionManager.Instance?.InvalidateStationCache();
         if (Instance == this)
-            Instance = null;
+            Instance = activeStations.Count > 0 ? activeStations[activeStations.Count - 1] : null;
         CustomerAI[] waiting = customerPickupQueue.ToArray();
         customerPickupQueue.Clear();
         foreach (CustomerAI customer in waiting)
@@ -158,7 +154,7 @@ public class HeatLampStation : MonoBehaviour, IStationBuffer
     {
         activeStations.Remove(this);
         if (Instance == this)
-            Instance = null;
+            Instance = activeStations.Count > 0 ? activeStations[activeStations.Count - 1] : null;
     }
 
     /// <summary>

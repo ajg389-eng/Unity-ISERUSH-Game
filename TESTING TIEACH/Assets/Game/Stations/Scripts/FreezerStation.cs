@@ -14,7 +14,7 @@ public partial class FreezerStation : MonoBehaviour, IStationBuffer
     [Tooltip("Total time for one freezer operation.")]
     [Min(0f)] public float processTimeSeconds = 0f;
     [Tooltip("Maximum sustained amount this freezer can dispense per minute.")]
-    [Min(0.1f)] public float maxOutputPerMinute = StationNode.MaximumStationOutputPerMinute;
+    [Min(0.1f)] public float maxOutputPerMinute = StationNode.MaximumSourceOutputPerMinute;
     public Vector3 interactionOffset = Vector3.zero;
 
     [System.NonSerialized] float outputTokens;
@@ -29,7 +29,7 @@ public partial class FreezerStation : MonoBehaviour, IStationBuffer
         {
             StationNode node = GetComponent<StationNode>();
             float ratedOutput = Mathf.Min(Mathf.Max(0f, maxOutputPerMinute),
-                StationNode.MaximumStationOutputPerMinute);
+                StationNode.MaximumSourceOutputPerMinute);
             return ratedOutput
                 * (node != null ? node.ProductionRateMultiplier : 1f);
         }

@@ -13,19 +13,8 @@ public sealed class PlayerUIVisibilityToggle : MonoBehaviour
     readonly Dictionary<Canvas, bool> canvasEnabledStates = new Dictionary<Canvas, bool>();
     readonly Dictionary<GraphicRaycaster, bool> raycasterEnabledStates = new Dictionary<GraphicRaycaster, bool>();
     bool uiHidden;
-    BuildPlacer movingStationOwner;
-    bool ShouldHideCanvases => uiHidden || movingStationOwner != null;
+    bool ShouldHideCanvases => uiHidden;
     float nextCanvasScanTime;
-
-    internal static void SetStationMoveHidden(BuildPlacer owner, bool hidden)
-    {
-        if (instance == null) return;
-        if (hidden ? instance.movingStationOwner == owner : instance.movingStationOwner != owner)
-            return;
-
-        instance.movingStationOwner = hidden ? owner : null;
-        instance.RefreshCanvases();
-    }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     static void ResetStatics()
