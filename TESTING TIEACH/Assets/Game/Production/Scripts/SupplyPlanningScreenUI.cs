@@ -144,7 +144,7 @@ public class SupplyPlanningScreenUI : MonoBehaviour
 
         GameObject capacityCard = CreatePanel("SupplierCapacity", transform, GameUITheme.Surface,
             new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(12f, -164f), new Vector2(-12f, -89f));
-        capacityText = CreateText("CapacityValue", capacityCard.transform, "Supplier capacity 10/10 items/min",
+        capacityText = CreateText("CapacityValue", capacityCard.transform, "Supplier capacity 50/50 items/min",
             18f, GameUITheme.TextPrimary, new Vector2(0f, 1f), new Vector2(1f, 1f),
             new Vector2(12f, -31f), new Vector2(-178f, -8f), FontStyles.Bold);
         capacityHintText = CreateText("CapacityHint", capacityCard.transform, "Shared supplier cap; stock holds up to 100 each",
@@ -570,7 +570,8 @@ public class SupplyPlanningScreenUI : MonoBehaviour
                 upgradeLabel.text = !planning ? "PLAN PHASE ONLY"
                     : canUpgrade
                     ? "UPGRADE  " + inventory.GetNextSupplierCapacityPerMinute() + "/min  $" + inventory.GetNextSupplierUpgradeCost()
-                    : inventory.SupplierCapacityTierIndex >= 5 ? "MAX CAPACITY"
+                    : inventory.GetNextSupplierCapacityPerMinute() <= inventory.SupplierCapacityPerMinute
+                        ? "MAX CAPACITY"
                     : upgradeReason.StartsWith("Not enough cash", StringComparison.OrdinalIgnoreCase)
                         ? "NEED $" + inventory.GetNextSupplierUpgradeCost() : "LOCKED";
             }

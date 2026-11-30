@@ -13,17 +13,19 @@ public class IngredientStockEntry
 }
 
 /// <summary>
-/// Kitchen ingredient stock. Players buy packs from the Management > Food tab.
+/// Kitchen ingredient stock and per-ingredient allocations from the shared supplier.
 /// Freezer/Pantry consume from this inventory when workers grab items.
 /// </summary>
 public class KitchenInventory : MonoBehaviour
 {
     public const int ExpressDeliveryFee = 200;
     public const int MaxIngredientStock = 100;
-    public const int MaxSupplyRatePerMinute = 80;
+    public const int MaxSupplyRatePerMinute = 400;
 
-    static readonly int[] SupplierCapacityTiers = { 10, 20, 30, 40, 60, 80 };
-    static readonly int[] SupplierUpgradeCosts = { 0, 250, 600, 1200, 2000, 3500 };
+    static readonly int[] SupplierCapacityTiers =
+        { 50, 100, 150, 200, 250, 300, 350, 400 };
+    static readonly int[] SupplierUpgradeCosts =
+        { 0, 250, 600, 1200, 2000, 3500, 5000, 7000 };
 
     public static KitchenInventory Instance { get; private set; }
     readonly Dictionary<ItemDefinition, int> practiceStockUsed = new Dictionary<ItemDefinition, int>();
@@ -368,13 +370,12 @@ public class KitchenInventory : MonoBehaviour
             return false;
         }
 
-        int requiredMilestone = nextIndex >= 4 ? MilestoneFeatures.SystemsIntegration
-            : nextIndex >= 3 ? MilestoneFeatures.QualityAndReliability : 0;
+        int requiredMilestone = nextIndex >= 3 ? MilestoneFeatures.SystemsIntegration : 0;
         if (requiredMilestone > 0 && !MilestoneFeatures.HasReached(requiredMilestone))
         {
             reason = nextIndex >= 4
-                ? "Reach Milestone 4 to expand supplier capacity beyond 40 items/min."
-                : "Reach Milestone 4 to expand supplier capacity to 40 items/min.";
+                ? "Reach Milestone 4 to expand supplier capacity beyond 200 ingredients/min."
+                : "Reach Milestone 4 to expand supplier capacity to 200 ingredients/min.";
             return false;
         }
 

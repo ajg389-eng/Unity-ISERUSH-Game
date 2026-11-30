@@ -101,6 +101,17 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         public TextMeshProUGUI menuToggleLabel;
     }
 
+    sealed class SupplyPlanRow
+    {
+        public GameObject root;
+        public TextMeshProUGUI itemName;
+        public TextMeshProUGUI need;
+        public TextMeshProUGUI needPerMinute;
+        public TextMeshProUGUI stock;
+        public TextMeshProUGUI rate;
+        public TextMeshProUGUI projected;
+    }
+
     public static ShiftPlanningUI Instance { get; private set; }
     public static bool IsPlanning => Instance != null
         && Instance.preShiftPlanningActive
@@ -119,6 +130,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         new Dictionary<string, StationSnapshot>(System.StringComparer.Ordinal);
     readonly List<ItemDefinition> goalItems = new List<ItemDefinition>();
     readonly List<DemandRow> demandRows = new List<DemandRow>();
+    readonly List<SupplyPlanRow> supplyPlanRows = new List<SupplyPlanRow>();
     GameTimeManager timeManager;
     GameObject panelRoot;
     GameObject planBody;
@@ -130,6 +142,15 @@ public sealed class ShiftPlanningUI : MonoBehaviour
     TextMeshProUGUI shiftDurationText;
     GameObject demandHeaderRow;
     GameObject demandRowsRoot;
+    GameObject supplyPlanRoot;
+    TextMeshProUGUI pooledSupplyRateText;
+    TextMeshProUGUI pooledSupplySummaryText;
+    TextMeshProUGUI supplierUpgradeLabel;
+    Button supplierUpgradeButton;
+    Button supplierRateIncreaseButton;
+    Button supplierRateDecreaseButton;
+    GameObject supplyPlanRowsRoot;
+    int lastAllocatedSupplyDemandRevision = int.MinValue;
     ScrollRect demandRowsScroll;
     TextMeshProUGUI demandEmptyText;
     LayoutElement demandRowsLayout;
@@ -221,6 +242,10 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         FocusPlanningCard();
         StartShift();
     }
+
+    public Component TutorialSupplierRateTarget => supplierRateIncreaseButton != null
+        && supplierRateIncreaseButton.interactable ? supplierRateIncreaseButton : null;
+    public Component TutorialStartShiftTarget => startShiftButton;
 
     public void ResumeTutorialPracticeShift(bool showLivePanel = true)
     {
@@ -333,6 +358,9 @@ public sealed class ShiftPlanningUI : MonoBehaviour
             int revision = planConfig != null ? planConfig.DemandScheduleRevision : -1;
             if (revision != lastPlanDemandRevision)
                 RefreshPlan();
+            else if (shiftDurationText != null)
+                shiftDurationText.text = GetShiftDurationSummary();
+            RefreshSupplyPlan();
             RefreshPredictedOutputRates();
         }
         if (livePanelRoot != null && livePanelRoot.activeSelf)
@@ -349,6 +377,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
     {
         if (!initialized || TitleScreenController.IsTitleScreenActive || OnboardingTutorial.BlocksProgression)
             return;
+        lastAllocatedSupplyDemandRevision = int.MinValue;
         CaptureStationBaseline();
         ShowPlanningCard();
     }
@@ -629,6 +658,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         demandEmptyText.gameObject.SetActive(false);
         demandRowsRoot = CreateDemandRowsRoot(planBody.transform);
         EnsureDemandRowCapacity(4);
+        BuildSupplyPlanSection(planBody.transform);
 
         // Reserve a footer in the vertical layout while positioning the action
         // against the card bottom. The button therefore stays put as menu rows grow.
@@ -1061,6 +1091,280 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         return text;
     }
 
+    void BuildSupplyPlanSection(Transform parent)
+    {
+        supplyPlanRoot = new GameObject("PooledSupplyPlan", typeof(RectTransform),
+            typeof(VerticalLayoutGroup), typeof(Image), typeof(LayoutElement));
+        supplyPlanRoot.transform.SetParent(parent, false);
+        Image background = supplyPlanRoot.GetComponent<Image>();
+        background.color = new Color(GameUITheme.PanelSlate.r, GameUITheme.PanelSlate.g,
+            GameUITheme.PanelSlate.b, 0.85f);
+        VerticalLayoutGroup layout = supplyPlanRoot.GetComponent<VerticalLayoutGroup>();
+        layout.padding = new RectOffset(10, 10, 8, 8);
+        layout.spacing = 4f;
+        layout.childControlWidth = true;
+        layout.childControlHeight = true;
+        layout.childForceExpandWidth = true;
+        layout.childForceExpandHeight = false;
+
+        GameObject header = CreateDemandColumnRow(supplyPlanRoot.transform, "SupplyPlanHeader", 26f);
+        TextMeshProUGUI heading = CreateDemandCell(header.transform, "SupplyPlanTitle",
+            "SUPPLIER PLAN", 0f, true, 16f, TextAlignmentOptions.MidlineLeft, GameUITheme.Accent);
+        heading.GetComponent<LayoutElement>().flexibleWidth = 1f;
+        supplierUpgradeButton = CreateCompactButton(header.transform, "SupplierUpgrade",
+            "UPGRADE", 28f, 12f, HudTabColors.Strip);
+        LayoutElement upgradeSize = supplierUpgradeButton.GetComponent<LayoutElement>();
+        upgradeSize.minWidth = upgradeSize.preferredWidth = 116f;
+        supplierUpgradeLabel = supplierUpgradeButton.GetComponentInChildren<TextMeshProUGUI>();
+        supplierUpgradeButton.onClick.AddListener(UpgradeSupplierCapacity);
+
+        GameObject controls = CreateDemandColumnRow(supplyPlanRoot.transform, "PooledRateControls", 34f);
+        supplierRateDecreaseButton = CreateCompactButton(controls.transform, "DecreaseSupplierRate", "−",
+            32f, 18f, HudTabColors.Strip);
+        supplierRateIncreaseButton = CreateCompactButton(controls.transform, "IncreaseSupplierRate", "+",
+            32f, 18f, HudTabColors.Strip);
+        foreach (Button stepButton in new[] { supplierRateDecreaseButton, supplierRateIncreaseButton })
+        {
+            LayoutElement size = stepButton.GetComponent<LayoutElement>();
+            size.minWidth = size.preferredWidth = 38f;
+        }
+        pooledSupplyRateText = CreateDemandCell(controls.transform, "PooledSupplierRate",
+            "0 / 50 ingredients/min", 0f, true, 16f, TextAlignmentOptions.Center, Color.white);
+        supplierRateDecreaseButton.onClick.AddListener(() => AdjustPooledSupplyRate(-5));
+        supplierRateIncreaseButton.onClick.AddListener(() => AdjustPooledSupplyRate(5));
+
+        pooledSupplySummaryText = CreateText(supplyPlanRoot.transform, "SupplyPlanSummary",
+            "Ingredient demand and projected stock", 13f, FontStyles.Normal, 34f,
+            GameUITheme.TextPrimary);
+        pooledSupplySummaryText.textWrappingMode = TextWrappingModes.Normal;
+
+        GameObject tableHeader = CreateDemandColumnRow(supplyPlanRoot.transform, "SupplyIngredientHeader", 22f);
+        CreateDemandCell(tableHeader.transform, "SupplyIngredientNameHeader", "INGREDIENT", 0f,
+            true, 12f, TextAlignmentOptions.MidlineLeft, GameUITheme.TextSecondary);
+        CreateDemandCell(tableHeader.transform, "SupplyIngredientNeedHeader", "SHIFT", 48f,
+            false, 12f, TextAlignmentOptions.MidlineRight, GameUITheme.TextSecondary);
+        CreateDemandCell(tableHeader.transform, "SupplyIngredientNeedRateHeader", "NEED / MIN", 62f,
+            false, 11f, TextAlignmentOptions.MidlineRight, GameUITheme.TextSecondary);
+        CreateDemandCell(tableHeader.transform, "SupplyIngredientStockHeader", "STOCK", 52f,
+            false, 12f, TextAlignmentOptions.MidlineRight, GameUITheme.TextSecondary);
+        CreateDemandCell(tableHeader.transform, "SupplyIngredientRateHeader", "IN / MIN", 56f,
+            false, 11f, TextAlignmentOptions.MidlineRight, GameUITheme.TextSecondary);
+        CreateDemandCell(tableHeader.transform, "SupplyIngredientProjectedHeader", "END", 44f,
+            false, 12f, TextAlignmentOptions.MidlineRight, GameUITheme.TextSecondary);
+
+        supplyPlanRowsRoot = new GameObject("SupplyIngredientRows", typeof(RectTransform),
+            typeof(VerticalLayoutGroup), typeof(LayoutElement));
+        supplyPlanRowsRoot.transform.SetParent(supplyPlanRoot.transform, false);
+        VerticalLayoutGroup rowsLayout = supplyPlanRowsRoot.GetComponent<VerticalLayoutGroup>();
+        rowsLayout.spacing = 1f;
+        rowsLayout.childControlWidth = true;
+        rowsLayout.childControlHeight = true;
+        rowsLayout.childForceExpandWidth = true;
+        rowsLayout.childForceExpandHeight = false;
+    }
+
+    SupplyPlanRow CreateSupplyPlanRow(int index)
+    {
+        GameObject root = CreateDemandColumnRow(supplyPlanRowsRoot.transform,
+            "SupplyIngredient_" + index, 22f);
+        return new SupplyPlanRow
+        {
+            root = root,
+            itemName = CreateDemandCell(root.transform, "IngredientName", "Ingredient", 0f,
+                true, 13f, TextAlignmentOptions.MidlineLeft, Color.white),
+            need = CreateDemandCell(root.transform, "IngredientNeed", "0", 48f,
+                false, 13f, TextAlignmentOptions.MidlineRight, GameUITheme.TextPrimary),
+            needPerMinute = CreateDemandCell(root.transform, "IngredientNeedPerMinute", "0/min", 62f,
+                false, 12f, TextAlignmentOptions.MidlineRight, GameUITheme.Accent),
+            stock = CreateDemandCell(root.transform, "IngredientStock", "0/100", 52f,
+                false, 13f, TextAlignmentOptions.MidlineRight, GameUITheme.TextPrimary),
+            rate = CreateDemandCell(root.transform, "IngredientRate", "0", 56f,
+                false, 13f, TextAlignmentOptions.MidlineRight, GameUITheme.TextPrimary),
+            projected = CreateDemandCell(root.transform, "IngredientProjected", "0", 44f,
+                false, 13f, TextAlignmentOptions.MidlineRight, GameUITheme.TextPrimary)
+        };
+    }
+
+    void AdjustPooledSupplyRate(int delta)
+    {
+        KitchenInventory inventory = KitchenInventory.Instance;
+        if (inventory == null || !ShiftPlanningUI.IsPlanning) return;
+        int desired = Mathf.Clamp(inventory.ConfiguredSupplyRatePerMinute + delta,
+            0, inventory.SupplierCapacityPerMinute);
+        desired = (desired / 5) * 5;
+        ApplyPooledSupplyRate(desired);
+        RefreshSupplyPlan();
+        FitPlanPanel();
+        OnboardingTutorial.NotifySupplierRateChanged();
+    }
+
+    void UpgradeSupplierCapacity()
+    {
+        KitchenInventory inventory = KitchenInventory.Instance;
+        if (inventory == null) return;
+        if (inventory.TryUpgradeSupplierCapacity(out string reason))
+        {
+            Sfx.Play(SfxId.UiClick);
+            RefreshSupplyPlan();
+            FitPlanPanel();
+        }
+        else
+        {
+            if (pooledSupplySummaryText != null && !string.IsNullOrEmpty(reason))
+                pooledSupplySummaryText.text = reason;
+            Sfx.Play(SfxId.UiError);
+        }
+    }
+
+    void ApplyPooledSupplyRate(int requestedRate)
+    {
+        KitchenInventory inventory = KitchenInventory.Instance;
+        if (inventory == null) return;
+        Dictionary<ItemDefinition, float> needs = GetForecastIngredientNeedsPerShift();
+        var candidates = new List<ItemDefinition>();
+        var maxRateByItem = new Dictionary<ItemDefinition, int>();
+        float duration = Mathf.Max(1f, GetShiftDurationMinutes());
+        foreach (KeyValuePair<ItemDefinition, float> pair in needs)
+        {
+            ItemDefinition item = pair.Key;
+            if (item == null || !inventory.IsOrderItemUnlocked(item)) continue;
+            int incoming = IngredientDeliveryService.Instance != null
+                ? IngredientDeliveryService.Instance.GetIncomingCount(item) : 0;
+            // Existing stock covers part of the shift requirement. The remaining
+            // deficit determines the replenishment rate for this shift.
+            float deficit = Mathf.Max(0f, pair.Value - inventory.GetCount(item) - incoming);
+            int rate = Mathf.CeilToInt(deficit / duration / 5f) * 5;
+            if (rate <= 0) continue;
+            candidates.Add(item);
+            maxRateByItem[item] = rate;
+        }
+        candidates.Sort((a, b) => string.Compare(a.itemName, b.itemName,
+            System.StringComparison.OrdinalIgnoreCase));
+
+        // Rebuild the ingredient mix from the pooled target, distributing each
+        // 5-item/min block to the ingredient with the lowest current coverage.
+        // This keeps a large demand from starving smaller ingredients.
+        foreach (ItemDefinition item in inventory.GetOrderableItems())
+            if (item != null) inventory.SetSupplyRatePerMinute(item, 0);
+        var assigned = new Dictionary<ItemDefinition, int>();
+        int capacity = Mathf.Min(requestedRate, inventory.SupplierCapacityPerMinute);
+        for (int remaining = capacity; remaining >= 5; remaining -= 5)
+        {
+            ItemDefinition best = null;
+            float bestCoverage = float.MaxValue;
+            foreach (ItemDefinition item in candidates)
+            {
+                int current = assigned.TryGetValue(item, out int value) ? value : 0;
+                if (current >= maxRateByItem[item]) continue;
+                float coverage = current / (float)maxRateByItem[item];
+                if (coverage < bestCoverage)
+                {
+                    bestCoverage = coverage;
+                    best = item;
+                }
+            }
+            if (best == null) break;
+            assigned[best] = (assigned.TryGetValue(best, out int existing) ? existing : 0) + 5;
+        }
+
+        foreach (KeyValuePair<ItemDefinition, int> pair in assigned)
+            inventory.SetSupplyRatePerMinute(pair.Key, pair.Value);
+    }
+
+    void RefreshSupplyPlan()
+    {
+        if (supplyPlanRoot == null) return;
+        bool unlocked = MilestoneFeatures.SupplyPlanningUnlocked;
+        supplyPlanRoot.SetActive(unlocked && !editingMenu);
+        if (!unlocked || editingMenu) return;
+
+        KitchenInventory inventory = KitchenInventory.Instance;
+        Dictionary<ItemDefinition, float> needs = GetForecastIngredientNeedsPerShift();
+        CustomerOrderConfig demandConfig = ResolveOrderConfig();
+        int demandRevision = demandConfig != null ? demandConfig.DemandScheduleRevision : -1;
+        if (inventory != null && ShiftPlanningUI.IsPlanning
+            && demandRevision != lastAllocatedSupplyDemandRevision)
+        {
+            int configuredRate = inventory.ConfiguredSupplyRatePerMinute;
+            if (configuredRate > 0)
+                ApplyPooledSupplyRate(configuredRate);
+            lastAllocatedSupplyDemandRevision = demandRevision;
+        }
+        var items = new List<ItemDefinition>();
+        foreach (KeyValuePair<ItemDefinition, float> pair in needs)
+            if (pair.Key != null && pair.Value > 0f && inventory != null
+                && inventory.IsOrderItemUnlocked(pair.Key))
+                items.Add(pair.Key);
+        items.Sort((a, b) => string.Compare(a.itemName, b.itemName,
+            System.StringComparison.OrdinalIgnoreCase));
+
+        while (supplyPlanRows.Count < items.Count)
+            supplyPlanRows.Add(CreateSupplyPlanRow(supplyPlanRows.Count));
+
+        float totalNeed = 0f;
+        float totalProjectedShortage = 0f;
+        float shiftMinutes = Mathf.Max(1f, GetShiftDurationMinutes());
+        float estimatedCost = 0f;
+        int neededPooledRate = 0;
+        for (int i = 0; i < items.Count; i++)
+        {
+            ItemDefinition item = items[i];
+            float need = needs[item];
+            int stock = inventory.GetCount(item);
+            int incoming = IngredientDeliveryService.Instance != null
+                ? IngredientDeliveryService.Instance.GetIncomingCount(item) : 0;
+            int rate = inventory.GetSupplyRatePerMinute(item);
+            float delivered = rate * shiftMinutes;
+            int projectedStock = Mathf.Clamp(Mathf.FloorToInt(stock + incoming + delivered - need),
+                0, KitchenInventory.MaxIngredientStock);
+            float shortage = Mathf.Max(0f, need - stock - incoming - delivered);
+            neededPooledRate += Mathf.CeilToInt(
+                Mathf.Max(0f, need - stock - incoming) / shiftMinutes / 5f) * 5;
+            totalNeed += need;
+            totalProjectedShortage += shortage;
+            float unitCost = inventory.GetPackSize(item) > 0
+                ? inventory.GetPackPrice(item) / (float)inventory.GetPackSize(item) : 0f;
+            estimatedCost += Mathf.Min(delivered, Mathf.Max(0f,
+                KitchenInventory.MaxIngredientStock - stock - incoming + need)) * unitCost;
+
+            SupplyPlanRow row = supplyPlanRows[i];
+            row.itemName.text = item.itemName;
+            row.need.text = Mathf.CeilToInt(need).ToString("N0");
+            row.needPerMinute.text = (need / shiftMinutes).ToString("0.##") + "/min";
+            row.stock.text = Mathf.Min(KitchenInventory.MaxIngredientStock, stock + incoming)
+                .ToString("N0") + "/100";
+            row.rate.text = rate.ToString("N0");
+            row.projected.text = projectedStock.ToString("N0");
+            row.root.SetActive(true);
+        }
+        for (int i = items.Count; i < supplyPlanRows.Count; i++)
+            supplyPlanRows[i].root.SetActive(false);
+
+        if (inventory != null)
+        {
+            pooledSupplyRateText.text = inventory.ConfiguredSupplyRatePerMinute.ToString("N0")
+                + " / " + inventory.SupplierCapacityPerMinute.ToString("N0") + " ingredients/min";
+            string coverage = totalProjectedShortage <= 0.01f
+                ? "Forecast covered" : "Projected short " + Mathf.CeilToInt(totalProjectedShortage).ToString("N0");
+            pooledSupplySummaryText.text = "SHIFT NEED  " + Mathf.CeilToInt(totalNeed).ToString("N0")
+                + " ingredients     |     EST. SUPPLY COST  $" + Mathf.CeilToInt(estimatedCost).ToString("N0")
+                + "     |     " + coverage;
+
+            bool canUpgrade = inventory.CanUpgradeSupplierCapacity(out string reason);
+            int nextCapacity = inventory.GetNextSupplierCapacityPerMinute();
+            int upgradeCost = inventory.GetNextSupplierUpgradeCost();
+            bool maxed = nextCapacity <= inventory.SupplierCapacityPerMinute;
+            supplierUpgradeLabel.text = maxed ? "MAX CAPACITY"
+                : "+" + (nextCapacity - inventory.SupplierCapacityPerMinute) + "/min  $" + upgradeCost;
+            supplierUpgradeButton.interactable = canUpgrade;
+            supplierUpgradeButton.gameObject.SetActive(!maxed);
+            int rateLimit = Mathf.Min(inventory.SupplierCapacityPerMinute, neededPooledRate);
+            supplierRateDecreaseButton.interactable = inventory.ConfiguredSupplyRatePerMinute > 0;
+            supplierRateIncreaseButton.interactable = inventory.ConfiguredSupplyRatePerMinute < rateLimit;
+        }
+        LayoutRebuilder.MarkLayoutForRebuild(supplyPlanRoot.transform as RectTransform);
+    }
+
     void RefreshPlan()
     {
         if (dayTitle != null)
@@ -1074,6 +1378,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         {
             lastPlanDemandRevision = -1;
             SetDemandEmptyState("Demand schedule is not ready yet.");
+            RefreshSupplyPlan();
             FitPlanPanel();
             return;
         }
@@ -1167,6 +1472,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         if (startShiftButton != null)
             startShiftButton.interactable = OnboardingTutorial.CanStartShiftFromPlan
                 && config.HasEnabledItems;
+        RefreshSupplyPlan();
         FitPlanPanel();
     }
 
@@ -1292,13 +1598,20 @@ public sealed class ShiftPlanningUI : MonoBehaviour
 
     string GetShiftDurationSummary()
     {
+        string summary;
         if (timeManager == null)
-            return "SHIFT LENGTH  12 MINUTES AT 1x";
+            summary = "SHIFT LENGTH  12 MINUTES AT 1x";
+        else
+        {
+            float durationMinutes = GetShiftDurationMinutes();
+            summary = "SHIFT LENGTH  " + FormatShiftHour(timeManager.dayStartHour)
+                + "–" + FormatShiftHour(timeManager.dayEndHour)
+                + "  |  " + durationMinutes.ToString("0.#") + " MINUTES AT 1x";
+        }
 
-        float durationMinutes = GetShiftDurationMinutes();
-        return "SHIFT LENGTH  " + FormatShiftHour(timeManager.dayStartHour)
-            + "–" + FormatShiftHour(timeManager.dayEndHour)
-            + "  |  " + durationMinutes.ToString("0.#") + " MINUTES AT 1x";
+        int operatingCost = ProductionManager.Instance != null
+            ? ProductionManager.Instance.GetShiftOperatingCost() : 0;
+        return summary + "  |  SHIFT COST $" + operatingCost;
     }
 
     static string FormatShiftHour(int hour24)

@@ -22,6 +22,8 @@ public class CustomerPatienceMeter : MonoBehaviour
     const int SpriteResolution = 128;
 
     static Sprite sharedRingSprite;
+    static Camera sharedMainCamera;
+    static int mainCameraLookupFrame = -1;
 
     Canvas canvas;
     float duration;
@@ -103,8 +105,19 @@ public class CustomerPatienceMeter : MonoBehaviour
 
     void LateUpdate()
     {
-        if (canvas != null && Camera.main != null)
-            canvas.transform.forward = Camera.main.transform.forward;
+        // Unordered customers have inactive meters. Avoid camera lookups and
+        // transform writes for every customer until its patience timer is shown.
+        if (!active || canvas == null || meterRoot == null || !meterRoot.activeInHierarchy)
+            return;
+
+        if (mainCameraLookupFrame != Time.frameCount)
+        {
+            mainCameraLookupFrame = Time.frameCount;
+            sharedMainCamera = Camera.main;
+        }
+
+        if (sharedMainCamera != null)
+            canvas.transform.forward = sharedMainCamera.transform.forward;
     }
 
     void RefreshVisual()

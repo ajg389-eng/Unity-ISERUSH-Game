@@ -6,7 +6,7 @@ using UnityEngine;
 [Serializable]
 public class KitchenSaveSnapshot
 {
-    public const int CurrentVersion = 61;
+    public const int CurrentVersion = 62;
     public int version = CurrentVersion, day, cash, width, height, milestone, tutorialStep, appearanceTheme;
     public int milestoneProgressionVersion;
     public int supplierCapacityTierIndex;
@@ -595,25 +595,48 @@ public class KitchenSaveSnapshot
         if(KitchenInventory.Instance!=null) {
             KitchenInventory.Instance.ClearAllStock();
             KitchenInventory.Instance.ClearAllSupplySettings();
-            int restoredSupplierTier = supplierCapacityTierIndex;
-            if (version < 50)
+            int restoredSupplierTier;
+            if (version >= CurrentVersion)
+                restoredSupplierTier = supplierCapacityTierIndex;
+            else
             {
-                // Old saves allowed independent ingredient rates. Preserve their
-                // effective total by inferring the smallest matching shared tier.
-                int savedRateTotal = 0;
-                foreach (Stock entry in ingredients)
-                    if (entry != null) savedRateTotal += Mathf.Max(0, entry.supplyRatePerMinute);
-                int[] capacities = { 10, 20, 30, 40, 60, 80 };
-                int lastUnlockedTier = MilestoneFeatures.HasReached(MilestoneFeatures.SystemsIntegration) ? 5
-                    : MilestoneFeatures.HasReached(MilestoneFeatures.QualityAndReliability) ? 3 : 2;
-                for (int i = 0; i <= lastUnlockedTier; i++)
-                    if (capacities[i] >= savedRateTotal)
+                // Before version 62, saves stored a tier from the old 10-400
+                // progression. Version 61 added tiers above 80; older versions
+                // used only the original six capacities.
+                int[] legacyCapacities = version >= 61
+                    ? new[] { 10, 20, 30, 40, 60, 80, 100, 150, 200, 250, 300, 350, 400 }
+                    : new[] { 10, 20, 30, 40, 60, 80 };
+                int legacyTier = Mathf.Clamp(supplierCapacityTierIndex, 0, legacyCapacities.Length - 1);
+                if (version < 50)
+                {
+                    // Old saves allowed independent ingredient rates. Preserve
+                    // their effective total by inferring the smallest matching
+                    // shared capacity, subject to its old milestone gate.
+                    int savedRateTotal = 0;
+                    foreach (Stock entry in ingredients)
+                        if (entry != null) savedRateTotal += Mathf.Max(0, entry.supplyRatePerMinute);
+                    int lastUnlockedTier = MilestoneFeatures.HasReached(MilestoneFeatures.SystemsIntegration) ? 5
+                        : MilestoneFeatures.HasReached(MilestoneFeatures.QualityAndReliability) ? 3 : 2;
+                    legacyTier = lastUnlockedTier;
+                    for (int i = 0; i <= lastUnlockedTier; i++)
+                        if (legacyCapacities[i] >= savedRateTotal)
+                        {
+                            legacyTier = i;
+                            break;
+                        }
+                }
+
+                int legacyCapacity = legacyCapacities[legacyTier];
+                int[] currentCapacities = { 50, 100, 150, 200, 250, 300, 350, 400 };
+                restoredSupplierTier = 0;
+                for (int i = 0; i < currentCapacities.Length; i++)
+                    if (currentCapacities[i] >= legacyCapacity)
                     {
                         restoredSupplierTier = i;
                         break;
                     }
-                if (savedRateTotal > capacities[lastUnlockedTier])
-                    restoredSupplierTier = lastUnlockedTier;
+                if (legacyCapacity > currentCapacities[currentCapacities.Length - 1])
+                    restoredSupplierTier = currentCapacities.Length - 1;
             }
             KitchenInventory.Instance.RestoreSupplierCapacityTier(restoredSupplierTier);
             foreach(var entry in ingredients) if(definitions.TryGetValue(entry.item,out var item)) {

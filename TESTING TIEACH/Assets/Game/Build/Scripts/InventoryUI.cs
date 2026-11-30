@@ -774,18 +774,7 @@ public class InventoryUI : MonoBehaviour
             },
             onBuy: () =>
             {
-                bool bought = inventory.PurchaseOne(captured);
-                if (bought)
-                {
-                    card.SetPrice(inventory.GetPurchasePrice(captured));
-                    card.SetOwnedCount(inventory.GetAcquiredCount(captured));
-                    card.SetTutorialHighlight(OnboardingTutorial.ShouldHighlightInventoryItem(captured),
-                        inventory.GetCount(captured), inventory.GetAcquiredCount(captured));
-                    Sfx.Play(SfxId.Purchase);
-                    BeginItemPlacement(captured);
-                }
-                else
-                    Sfx.Play(SfxId.UiError);
+                BeginItemPlacement(captured);
             },
             displayPrice: inventory.GetPurchasePrice(captured));
         card.SetOwnedCount(inventory.GetAcquiredCount(captured));
@@ -830,13 +819,6 @@ public class InventoryUI : MonoBehaviour
                 onSelect: () => BeginItemPlacement(active),
                 onBuy: () =>
                 {
-                    if (!inventory.PurchaseOne(active))
-                    {
-                        Sfx.Play(SfxId.UiError);
-                        return;
-                    }
-                    Sfx.Play(SfxId.Purchase);
-                    refresh();
                     BeginItemPlacement(active);
                 },
                 displayPrice: inventory.GetPurchasePrice(active));
@@ -894,7 +876,7 @@ public class InventoryUI : MonoBehaviour
         priceText.text = tutorialLocked ? "LOCKED" : canPlace ? "PLACE" : atUniquePlacementLimit
             ? "MAX"
             : price <= 0 ? "FREE" : "$" + price;
-        buyButton.interactable = !tutorialLocked && (canPlace || !atUniquePlacementLimit);
+        buyButton.interactable = !tutorialLocked && inventory.CanBeginPlacement(item);
         nameButton.interactable = !tutorialLocked;
 
         ItemDefinition captured = item;
@@ -905,33 +887,13 @@ public class InventoryUI : MonoBehaviour
 
         buyButton.onClick.AddListener(() =>
         {
-            if (inventory.GetCount(captured) > 0)
-            {
-                BeginItemPlacement(captured);
-                return;
-            }
-            bool bought = inventory.PurchaseOne(captured);
-            if (bought)
-            {
-                int nextOwned = inventory.GetAcquiredCount(captured);
-                qtyText.text = nextOwned.ToString();
-                int nextPrice = inventory.GetPurchasePrice(captured);
-                bool atUniquePlacementLimit = inventory.IsAtUniquePlacementLimit(captured);
-                bool hasUnplaced = inventory.GetCount(captured) > 0;
-                priceText.text = hasUnplaced ? "PLACE" : atUniquePlacementLimit ? "MAX"
-                    : nextPrice <= 0 ? "FREE" : "$" + nextPrice;
-                buyButton.interactable = hasUnplaced || !atUniquePlacementLimit;
-                Sfx.Play(SfxId.Purchase);
-                BeginItemPlacement(captured);
-            }
-            else
-                Sfx.Play(SfxId.UiError);
+            BeginItemPlacement(captured);
         });
     }
 
     void BeginItemPlacement(ItemDefinition item)
     {
-        if (IsShiftInProgress || item == null || inventory == null || inventory.GetCount(item) <= 0)
+        if (IsShiftInProgress || item == null || inventory == null || !inventory.CanBeginPlacement(item))
         {
             Sfx.Play(SfxId.UiError);
             return;
@@ -946,7 +908,8 @@ public class InventoryUI : MonoBehaviour
     /// consume an output preview. A matching production recipe is applied after
     /// placement when the selected station supports recipes.
     /// </summary>
-    public void PlaceRecommendedStationForPreview(ItemDefinition previewItem, bool isInput)
+    public void PlaceRecommendedStationForPreview(StationNode previewStation,
+        ItemDefinition previewItem, bool isInput)
     {
         if (previewItem == null || inventory == null || IsBuildLocked())
         {
@@ -1012,26 +975,18 @@ public class InventoryUI : MonoBehaviour
         if (modeManager != null)
             modeManager.SetMode(GameModeManager.Mode.Manage);
 
-        bool purchased = false;
-        if (inventory.GetCount(stationItem) <= 0)
+        if (!inventory.CanBeginPlacement(stationItem))
         {
-            if (!inventory.PurchaseOne(stationItem))
-            {
-                Sfx.Play(SfxId.UiError);
-                return;
-            }
-            purchased = true;
-            Sfx.Play(SfxId.Purchase);
-            RefreshAll();
+            Sfx.Play(SfxId.UiError);
+            return;
         }
 
         inventory.SelectItem(stationItem);
-        placer.BeginRecommendedPlacement(stationItem, recipeOutput, supplyItem);
+        placer.BeginRecommendedPlacement(stationItem, recipeOutput, supplyItem,
+            previewStation != null ? previewStation.gameObject : null, isInput);
         if (!placer.IsPlacing)
         {
-            // Keep a successful purchase available in the build inventory if
-            // placement could not start, matching the station-card workflow.
-            if (!purchased) Sfx.Play(SfxId.UiError);
+            Sfx.Play(SfxId.UiError);
             return;
         }
     }
@@ -1082,8 +1037,11 @@ public class InventoryUI : MonoBehaviour
         ItemDefinition recipeOutput)
     {
         if (inventory == null || inventory.allItems == null) return null;
+        CustomerOrderConfig config = ProductionManager.Instance != null
+            ? ProductionManager.Instance.orderConfig : null;
+        bool shakeRecipe = config != null && config.IsDrink(recipeOutput);
         bool recipeNeedsMk2 = stationType == StationType.Assembly && recipeOutput != null
-            && ProductionManager.Instance?.orderConfig?.GetAssemblyRecipe(recipeOutput)?.RequiresMk2 == true;
+            && config?.GetAssemblyRecipe(recipeOutput)?.RequiresMk2 == true;
         ItemDefinition best = null;
         int bestStockPenalty = int.MaxValue;
         int bestTierPenalty = int.MaxValue;
@@ -1094,7 +1052,8 @@ public class InventoryUI : MonoBehaviour
             if (candidate?.prefab == null || IsMilestoneStationLocked(candidate)) continue;
             bool matches = pickup
                 ? candidate.prefab.GetComponentInChildren<HeatLampStation>(true) != null
-                : stationType.HasValue && PrefabHasStationType(candidate.prefab, stationType.Value);
+                : stationType.HasValue && PrefabHasStationType(candidate.prefab,
+                    stationType.Value, shakeRecipe);
             if (!matches) continue;
 
             int stockPenalty = inventory.GetCount(candidate) > 0 ? 0 : 1;
@@ -1117,7 +1076,8 @@ public class InventoryUI : MonoBehaviour
         return best;
     }
 
-    static bool PrefabHasStationType(GameObject prefab, StationType type)
+    static bool PrefabHasStationType(GameObject prefab, StationType type,
+        bool shakeRecipe = false)
     {
         if (prefab == null) return false;
         switch (type)
@@ -1125,7 +1085,11 @@ public class InventoryUI : MonoBehaviour
             case StationType.Freezer: return prefab.GetComponentInChildren<FreezerStation>(true) != null;
             case StationType.Grill: return prefab.GetComponentInChildren<GrillStation>(true) != null;
             case StationType.Pantry: return prefab.GetComponentInChildren<PantryStation>(true) != null;
-            case StationType.Assembly: return prefab.GetComponentInChildren<AssemblyStation>(true) != null;
+            case StationType.Assembly:
+                // ShakeStation derives from AssemblyStation for shared runtime
+                // behavior. Select it only for drink recipes, not for fries or burgers.
+                return prefab.GetComponentInChildren<AssemblyStation>(true) != null
+                    && (prefab.GetComponentInChildren<ShakeStation>(true) != null) == shakeRecipe;
             case StationType.Fryer: return prefab.GetComponentInChildren<FryerStation>(true) != null;
             case StationType.Drink: return prefab.GetComponentInChildren<DrinkStation>(true) != null;
             case StationType.Cutting: return prefab.GetComponentInChildren<CuttingStation>(true) != null;

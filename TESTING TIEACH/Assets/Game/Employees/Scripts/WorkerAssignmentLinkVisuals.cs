@@ -6,6 +6,8 @@ using UnityEngine.Rendering;
 public sealed class FlowStationRecipePreviewBadge : MonoBehaviour
 {
     public StationNode station;
+    public ItemDefinition item;
+    public bool isInput;
 }
 
 /// <summary>
@@ -342,11 +344,15 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
             return;
         }
 
-        // A highlighted station narrows the grid overlay to its direct
-        // incoming and outgoing connections, even when a flow is selected.
+        // A multi-selection shows the union of each selected station's direct
+        // connections. A single highlighted station keeps the same focused view.
+        if (TryDrawSelectedStationConnections())
+            return;
+
         if (focusedStation != null)
         {
-            DrawStationConnections(focusedStation);
+            var selected = new HashSet<GameObject> { focusedStation.gameObject };
+            DrawStationConnections(selected);
             return;
         }
 
@@ -593,16 +599,40 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
             DrawDraftFlow(focusedFlow, true);
     }
 
-    void DrawStationConnections(StationNode station)
+    bool TryDrawSelectedStationConnections()
+    {
+        if (buildPlacer == null)
+            buildPlacer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
+        if (buildPlacer == null || buildPlacer.SelectedStationCount < 2)
+            return false;
+
+        var selectedStations = new HashSet<GameObject>();
+        IReadOnlyList<GameObject> selectedObjects = buildPlacer.SelectedObjects;
+        for (int i = 0; i < selectedObjects.Count; i++)
+        {
+            GameObject selected = selectedObjects[i];
+            if (selected == null) continue;
+            StationNode station = selected.GetComponent<StationNode>()
+                ?? selected.GetComponentInChildren<StationNode>(true);
+            if (station != null) selectedStations.Add(station.gameObject);
+        }
+
+        if (selectedStations.Count < 2)
+            return false;
+        DrawStationConnections(selectedStations);
+        return true;
+    }
+
+    void DrawStationConnections(HashSet<GameObject> selectedStations)
     {
         GridManager grid = GridManager.Instance;
         ProductionManager production = ProductionManager.Instance;
-        if (grid == null || station == null || production == null
+        if (grid == null || selectedStations == null || selectedStations.Count == 0
+            || production == null
             || production.productionFlows == null)
             return;
 
         var markedStations = new HashSet<GameObject>();
-        GameObject selected = station.gameObject;
         for (int flowIndex = 0; flowIndex < production.productionFlows.Count; flowIndex++)
         {
             ProductionFlowPlan flow = production.productionFlows[flowIndex];
@@ -631,7 +661,8 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
             {
                 ProductionFlowConnection connection = flow.connections[edgeIndex];
                 if (connection == null || connection.from == null || connection.to == null
-                    || (connection.from != selected && connection.to != selected))
+                    || (!selectedStations.Contains(connection.from)
+                        && !selectedStations.Contains(connection.to)))
                     continue;
 
                 if (markedStations.Add(connection.from))
@@ -1424,7 +1455,10 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
 
         var badge = new GameObject("FlowRecipePreview_" + station.name + "_" + item.name,
             typeof(RectTransform), typeof(Canvas), typeof(CanvasGroup));
-        badge.AddComponent<FlowStationRecipePreviewBadge>().station = StationNode.EnsureOn(station);
+        FlowStationRecipePreviewBadge previewBadge = badge.AddComponent<FlowStationRecipePreviewBadge>();
+        previewBadge.station = StationNode.EnsureOn(station);
+        previewBadge.item = item;
+        previewBadge.isInput = isInput;
         badge.transform.SetParent(visualsRoot, false);
         badge.GetComponent<CanvasGroup>().alpha = connected
             && IsPreviewInIncompleteFlow(station, item, isInput) ? 0.25f : 1f;
@@ -1464,11 +1498,12 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
         };
         ItemDefinition clickedItem = item;
         bool clickedInput = isInput;
+        StationNode clickedStation = StationNode.EnsureOn(station);
         previewButton.onClick.AddListener(() =>
         {
             InventoryUI inventoryUi = FindFirstObjectByType<InventoryUI>();
             if (inventoryUi != null)
-                inventoryUi.PlaceRecommendedStationForPreview(clickedItem, clickedInput);
+                inventoryUi.PlaceRecommendedStationForPreview(clickedStation, clickedItem, clickedInput);
         });
 
         var maskObject = new GameObject("CircularPreview", typeof(RectTransform),

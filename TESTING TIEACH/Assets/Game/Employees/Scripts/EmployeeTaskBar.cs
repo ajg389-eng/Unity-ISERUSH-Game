@@ -7,6 +7,10 @@ using UnityEngine.UI;
 /// </summary>
 public class EmployeeTaskBar : MonoBehaviour
 {
+    static Sprite sharedPixelSprite;
+    static Camera sharedMainCamera;
+    static int mainCameraLookupFrame = -1;
+
     public Vector3 offset = new Vector3(0f, 2f, 0f);
     public float scale = 0.02f;
     public float width = 1.2f;
@@ -17,6 +21,9 @@ public class EmployeeTaskBar : MonoBehaviour
     KitchenEmployee employee;
     GameObject barRoot;
     Image fillImage;
+    RectTransform fillRect;
+    bool barVisible;
+    float displayedProgress = -1f;
 
     void Start()
     {
@@ -58,7 +65,7 @@ public class EmployeeTaskBar : MonoBehaviour
 
         var fillGo = new GameObject("Fill");
         fillGo.transform.SetParent(barRoot.transform, false);
-        var fillRect = fillGo.AddComponent<RectTransform>();
+        fillRect = fillGo.AddComponent<RectTransform>();
         fillRect.anchorMin = Vector2.zero;
         fillRect.anchorMax = new Vector2(0f, 1f);
         fillRect.offsetMin = Vector2.zero;
@@ -73,34 +80,46 @@ public class EmployeeTaskBar : MonoBehaviour
 
     static Sprite CreatePixelSprite()
     {
+        if (sharedPixelSprite != null) return sharedPixelSprite;
         var tex = new Texture2D(1, 1);
         tex.SetPixel(0, 0, Color.white);
         tex.Apply();
-        return Sprite.Create(tex, new Rect(0, 0, 1, 1), new Vector2(0.5f, 0.5f));
+        sharedPixelSprite = Sprite.Create(tex, new Rect(0, 0, 1, 1), new Vector2(0.5f, 0.5f));
+        return sharedPixelSprite;
     }
 
     void LateUpdate()
     {
         if (employee == null || barRoot == null || fillImage == null) return;
 
-        barRoot.transform.localPosition = offset;
-        if (Camera.main != null)
-            barRoot.transform.forward = Camera.main.transform.forward;
+        Transform rootTransform = barRoot.transform;
+        if (rootTransform.localPosition != offset)
+            rootTransform.localPosition = offset;
 
-        if (employee.ShowTaskBar)
+        // Multiple employee bars share one main-camera lookup per frame.
+        if (mainCameraLookupFrame != Time.frameCount)
         {
-            barRoot.SetActive(true);
+            mainCameraLookupFrame = Time.frameCount;
+            sharedMainCamera = Camera.main;
+        }
+        if (sharedMainCamera != null && rootTransform.forward != sharedMainCamera.transform.forward)
+            rootTransform.forward = sharedMainCamera.transform.forward;
+
+        bool shouldShow = employee.ShowTaskBar;
+        if (barVisible != shouldShow)
+        {
+            barVisible = shouldShow;
+            barRoot.SetActive(shouldShow);
+        }
+        if (shouldShow)
+        {
             float p = Mathf.Clamp01(employee.TaskProgress);
-            var fillRect = fillImage.GetComponent<RectTransform>();
-            if (fillRect != null)
+            if (fillRect != null && Mathf.Abs(p - displayedProgress) > 0.0001f)
             {
                 fillRect.anchorMax = new Vector2(p, 1f);
                 fillRect.offsetMax = Vector2.zero;
+                displayedProgress = p;
             }
-        }
-        else
-        {
-            barRoot.SetActive(false);
         }
     }
 }

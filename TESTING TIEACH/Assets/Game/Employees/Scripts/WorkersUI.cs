@@ -9,6 +9,13 @@ using TMPro;
 /// </summary>
 public class WorkersUI : MonoBehaviour
 {
+    struct StationHealthEntry
+    {
+        public StationNode station;
+        public StationRuntimeMetrics metrics;
+        public float workingPercent;
+    }
+
     [Header("Header")]
     public TextMeshProUGUI countText;
     public TextMeshProUGUI costText;
@@ -46,22 +53,18 @@ public class WorkersUI : MonoBehaviour
     RectTransform flowPanel;
     Transform productionFlowsPanel;
     Transform flowListRow;
-    Transform flowActionRow;
     Transform flowTabsContent;
-    Button deleteFlowButton;
     ScrollRect flowTabsScroll;
     Transform stepRow;
     Transform workerRow;
-    TMP_InputField flowNameInput;
-    bool flowNameEditStarted;
-    string flowNameAtEditStart;
-    Button createFlowButton;
-    Button editFlowButton;
     TextMeshProUGUI flowStatus;
-    TextMeshProUGUI workerAssignmentSummary;
     Transform systemEfficiencyRoot;
-    TextMeshProUGUI systemEfficiencyHeading;
     TextMeshProUGUI systemEfficiencyExplanation;
+    Transform stationHealthTable;
+    Transform stationHealthHeaderRow;
+    TextMeshProUGUI stationHealthEmptyLabel;
+    readonly TextMeshProUGUI[] stationHealthStationLabels = new TextMeshProUGUI[3];
+    readonly TextMeshProUGUI[,] stationHealthValueLabels = new TextMeshProUGUI[3, 4];
     Transform systemEfficiencyDetailsRow;
     readonly Button[] systemEfficiencyButtons = new Button[4];
     readonly TextMeshProUGUI[] systemEfficiencyButtonLabels = new TextMeshProUGUI[4];
@@ -78,19 +81,19 @@ public class WorkersUI : MonoBehaviour
     bool flowSectionNeedsTheme;
     bool flowRefreshRequested;
     readonly HashSet<StationNode> efficiencyStations = new HashSet<StationNode>();
+    readonly List<StationHealthEntry> leastEfficientStations = new List<StationHealthEntry>(3);
     readonly float[] efficiencyExact = new float[4];
     readonly float[] efficiencyRemainders = new float[4];
     readonly int[] efficiencyPercents = new int[4];
+    readonly float[] stationHealthRemainders = new float[4];
+    readonly int[] stationHealthPercents = new int[4];
     readonly int[] displayedEfficiencyPercents = { -1, -1, -1, -1 };
     static readonly string[] EfficiencyNames = { "WORKING", "BLOCKED", "STARVED", "IDLE" };
     static readonly string[] EfficiencyColorHex = { "#55C9A5", "#E27676", "#E2B455", "#B7BEC5" };
-    string displayedEfficiencyFlowName;
-    int displayedEfficiencyStationCount = -1;
     readonly List<ProductionFlowPlan> displayedTabFlows = new List<ProductionFlowPlan>();
-    readonly List<string> displayedTabNames = new List<string>();
+    readonly List<string> displayedTabKeys = new List<string>();
     readonly List<Button> displayedTabButtons = new List<Button>();
     int displayedSelectedTab = -1;
-    Button wiredDeleteFlowButton;
 
     void OnEnable()
     {
@@ -502,7 +505,7 @@ public class WorkersUI : MonoBehaviour
         if (flowPanel != null) return;
         var existing = transform.Find("FlowPathPanel") as RectTransform;
         // Rebuild outdated panels so economics/layout fixes apply.
-        if (existing != null && existing.Find("LayoutV15") == null)
+        if (existing != null && existing.Find("LayoutV19") == null)
         {
             Destroy(existing.gameObject);
             existing = null;
@@ -517,30 +520,15 @@ public class WorkersUI : MonoBehaviour
             flowListRow = productionFlowsPanel != null
                 ? productionFlowsPanel.Find("FlowListRow") : existing.Find("FlowListRow");
             BindFlowTabScroller(flowListRow);
-            flowActionRow = productionFlowsPanel != null
-                ? productionFlowsPanel.Find("FlowActionRow") : existing.Find("FlowActionRow");
             stepRow = existing.Find("StepRow");
             workerRow = productionFlowsPanel != null
                 ? productionFlowsPanel.Find("WorkerRow") : existing.Find("WorkerRow");
-            workerAssignmentSummary = workerRow != null
-                ? workerRow.Find("WorkerAssignmentSummary")?.GetComponent<TextMeshProUGUI>()
-                : null;
-            flowNameInput = existing.Find("ProductionFlowsPanel/FlowActionRow/FlowName")?.GetComponent<TMP_InputField>()
-                ?? existing.Find("FlowActionRow/FlowName")?.GetComponent<TMP_InputField>()
-                ?? existing.Find("FlowHeader/FlowName")?.GetComponent<TMP_InputField>()
-                ?? existing.Find("NameRow/FlowName")?.GetComponent<TMP_InputField>();
-            if (flowNameInput != null)
-                flowNameInput.characterLimit = ProductionFlowPlan.MaxNameLength;
+            if (workerRow != null) workerRow.gameObject.SetActive(false);
             BindFlowHeader(productionFlowsPanel != null ? productionFlowsPanel : existing);
-            createFlowButton = existing.Find("ProductionFlowsPanel/FlowHeader/CreateFlow")?.GetComponent<Button>()
-                ?? existing.Find("FlowHeader/CreateFlow")?.GetComponent<Button>()
-                ?? existing.Find("ActionsRow/CreateFlow")?.GetComponent<Button>()
-                ?? existing.Find("FlowListRow/CreateFlow")?.GetComponent<Button>();
             flowStatus = existing.Find("EconomicsPanel/FlowStats")?.GetComponent<TextMeshProUGUI>()
                 ?? existing.Find("FlowStats")?.GetComponent<TextMeshProUGUI>()
                 ?? existing.Find("Status")?.GetComponent<TextMeshProUGUI>();
             BindSystemEfficiencyBar(existing.Find("EconomicsPanel/SystemEfficiency"));
-            WireFlowActionButtons();
             LayoutFlowPanel();
             return;
         }
@@ -554,7 +542,7 @@ public class WorkersUI : MonoBehaviour
         bg.raycastTarget = false;
 
         // Version marker — presence means this panel has the cleaned layout.
-        var version = new GameObject("LayoutV15", typeof(RectTransform), typeof(LayoutElement));
+        var version = new GameObject("LayoutV19", typeof(RectTransform), typeof(LayoutElement));
         version.transform.SetParent(flowPanel, false);
         var versionLe = version.GetComponent<LayoutElement>();
         versionLe.ignoreLayout = true;
@@ -579,12 +567,10 @@ public class WorkersUI : MonoBehaviour
 
         flowListRow = MakeRow(productionFlowsPanel, "FlowListRow", 38);
         BuildFlowTabScroller(flowListRow);
-        flowActionRow = BuildFlowActionRow(productionFlowsPanel);
         // The route already appears in-world when the flow is selected. Repeating
         // every station connection here consumes most of the card without adding
         // another decision, so keep the panel focused on flow selection and economics.
         stepRow = null;
-        workerRow = MakeRow(productionFlowsPanel, "WorkerRow", 44);
         BuildEconomicsPanel(flowPanel);
 
         LayoutFlowPanel();
@@ -628,7 +614,7 @@ public class WorkersUI : MonoBehaviour
             headerLayout.minWidth = 130f;
             headerLayout.flexibleWidth = 1f;
         }
-        flowHeaderLabel.text = "Production Flows: connect stations in the kitchen";
+        flowHeaderLabel.text = "Flows · Drag to link";
         UpdateFlowHeader();
         recipePreviewVisibilityButton = MakeChip(header, "Show Item Previews", 132f);
         recipePreviewVisibilityButton.gameObject.name = "ToggleItemPreviews";
@@ -639,20 +625,6 @@ public class WorkersUI : MonoBehaviour
             Sfx.Play(SfxId.UiClick);
         });
         UpdateRecipePreviewVisibilityButton();
-    }
-
-    Transform BuildFlowActionRow(Transform parent)
-    {
-        Transform row = MakeRow(parent, "FlowActionRow", 36);
-        TextMeshProUGUI nameLabel = MakeLabel(row, "Name", 14f,
-            new Color(0.78f, 0.83f, 0.91f, 1f), 30f);
-        LayoutElement nameLabelLayout = nameLabel.GetComponent<LayoutElement>();
-        nameLabelLayout.minWidth = 48f;
-        nameLabelLayout.preferredWidth = 48f;
-        nameLabelLayout.flexibleWidth = 0f;
-
-        flowNameInput = MakeNameInput(row);
-        return row;
     }
 
     void BuildFlowTabScroller(Transform row)
@@ -709,8 +681,6 @@ public class WorkersUI : MonoBehaviour
         if (scrollRoot == null) return;
         flowTabsScroll = scrollRoot.GetComponent<ScrollRect>();
         flowTabsContent = scrollRoot.Find("FlowTabsContent");
-        Transform actionRow = row.parent != null ? row.parent.Find("FlowActionRow") : null;
-        deleteFlowButton = actionRow != null ? actionRow.Find("DeleteFlow")?.GetComponent<Button>() : null;
     }
 
     void BindFlowHeader(Transform root)
@@ -787,7 +757,7 @@ public class WorkersUI : MonoBehaviour
     void UpdateFlowHeader()
     {
         if (flowHeaderLabel == null) return;
-        flowHeaderLabel.text = "Production Flows  |  Drag stations to connect";
+        flowHeaderLabel.text = "Flows  ·  Drag to link";
         flowHeaderLabel.enableAutoSizing = true;
         flowHeaderLabel.fontSizeMin = 14f;
         flowHeaderLabel.fontSizeMax = 18f;
@@ -810,14 +780,14 @@ public class WorkersUI : MonoBehaviour
 
         var panelVlg = panel.AddComponent<VerticalLayoutGroup>();
         panelVlg.padding = new RectOffset(10, 10, 8, 8);
-        panelVlg.spacing = 4;
+        panelVlg.spacing = 3;
         panelVlg.childAlignment = TextAnchor.UpperLeft;
         panelVlg.childControlWidth = true;
         panelVlg.childControlHeight = true;
         panelVlg.childForceExpandWidth = true;
         panelVlg.childForceExpandHeight = false;
 
-        var heading = MakeLabel(panel.transform, "Capacity & Staffing", 16f,
+        var heading = MakeLabel(panel.transform, "Flow Performance", 16f,
             new Color(0.94f, 0.76f, 0.34f, 1f), 24f);
         heading.fontStyle = FontStyles.Bold;
         heading.gameObject.name = "CapacityHeading";
@@ -826,14 +796,14 @@ public class WorkersUI : MonoBehaviour
         statusGo.transform.SetParent(panel.transform, false);
         flowStatus = statusGo.AddComponent<TextMeshProUGUI>();
         if (TMP_Settings.defaultFontAsset != null) flowStatus.font = TMP_Settings.defaultFontAsset;
-        flowStatus.fontSize = 15;
+        flowStatus.fontSize = 14;
         flowStatus.color = new Color(0.9f, 0.92f, 0.96f, 1f);
         flowStatus.alignment = TextAlignmentOptions.TopLeft;
         flowStatus.textWrappingMode = TextWrappingModes.Normal;
         flowStatus.lineSpacing = 1f;
         flowStatus.raycastTarget = false;
         var statusLe = statusGo.AddComponent<LayoutElement>();
-        statusLe.minHeight = 40;
+        statusLe.minHeight = 22;
         statusLe.flexibleWidth = 1;
         var statusFitter = statusGo.AddComponent<ContentSizeFitter>();
         statusFitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
@@ -854,22 +824,13 @@ public class WorkersUI : MonoBehaviour
         rootFitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
         VerticalLayoutGroup rootLayout = root.GetComponent<VerticalLayoutGroup>();
-        rootLayout.spacing = 3f;
-        rootLayout.padding = new RectOffset(0, 0, 2, 0);
+        rootLayout.spacing = 2f;
+        rootLayout.padding = new RectOffset(0, 0, 0, 0);
         rootLayout.childAlignment = TextAnchor.UpperLeft;
         rootLayout.childControlWidth = true;
         rootLayout.childControlHeight = true;
         rootLayout.childForceExpandWidth = true;
         rootLayout.childForceExpandHeight = false;
-
-        Transform headingRow = MakeRow(root.transform, "EfficiencyHeader", 28f);
-        systemEfficiencyHeading = MakeLabel(headingRow, "Station Health", 14f,
-            GameUITheme.TextSecondary, 26f);
-        systemEfficiencyHeading.gameObject.name = "StationHealth";
-        systemEfficiencyHeading.fontStyle = FontStyles.Bold;
-        LayoutElement headingLayout = systemEfficiencyHeading.GetComponent<LayoutElement>();
-        headingLayout.minWidth = 0f;
-        headingLayout.flexibleWidth = 1f;
 
         var row = new GameObject("StateButtons", typeof(RectTransform),
             typeof(HorizontalLayoutGroup), typeof(LayoutElement));
@@ -930,6 +891,8 @@ public class WorkersUI : MonoBehaviour
             button.onClick.AddListener(() => ToggleSystemEfficiencyExplanation(category));
         }
 
+        BuildStationHealthTable(root.transform);
+
         var explanationObject = new GameObject("StateExplanation", typeof(RectTransform),
             typeof(TextMeshProUGUI), typeof(LayoutElement));
         explanationObject.transform.SetParent(root.transform, false);
@@ -948,14 +911,138 @@ public class WorkersUI : MonoBehaviour
         BindSystemEfficiencyBar(root.transform);
     }
 
+    void BuildStationHealthTable(Transform parent)
+    {
+        var tableObject = new GameObject("StationHealthTable", typeof(RectTransform),
+            typeof(VerticalLayoutGroup), typeof(LayoutElement), typeof(ContentSizeFitter));
+        tableObject.transform.SetParent(parent, false);
+        stationHealthTable = tableObject.transform;
+        LayoutElement tableSize = tableObject.GetComponent<LayoutElement>();
+        tableSize.flexibleWidth = 1f;
+        VerticalLayoutGroup tableLayout = tableObject.GetComponent<VerticalLayoutGroup>();
+        tableLayout.spacing = 1f;
+        tableLayout.childAlignment = TextAnchor.UpperLeft;
+        tableLayout.childControlWidth = true;
+        tableLayout.childControlHeight = true;
+        tableLayout.childForceExpandWidth = true;
+        tableLayout.childForceExpandHeight = false;
+        ContentSizeFitter tableFitter = tableObject.GetComponent<ContentSizeFitter>();
+        tableFitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+        tableFitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        TextMeshProUGUI title = MakeLabel(tableObject.transform, "Lowest working share", 12f,
+            new Color(0.94f, 0.76f, 0.34f, 1f), 18f);
+        title.fontStyle = FontStyles.Bold;
+
+        stationHealthHeaderRow = CreateStationHealthRow(tableObject.transform,
+            "StationHealthHeader", 18f, false);
+        TextMeshProUGUI stationHeader = CreateStationHealthCell(stationHealthHeaderRow, "Station", 132f,
+            GameUITheme.TextSecondary, TextAlignmentOptions.MidlineLeft, true);
+        stationHeader.GetComponent<LayoutElement>().flexibleWidth = 1f;
+        CreateStationHealthCell(stationHealthHeaderRow, "Work", 58f,
+            GameUITheme.TextSecondary, TextAlignmentOptions.Center, true);
+        CreateStationHealthCell(stationHealthHeaderRow, "Block", 58f,
+            GameUITheme.TextSecondary, TextAlignmentOptions.Center, true);
+        CreateStationHealthCell(stationHealthHeaderRow, "Starved", 58f,
+            GameUITheme.TextSecondary, TextAlignmentOptions.Center, true);
+        CreateStationHealthCell(stationHealthHeaderRow, "Idle", 58f,
+            GameUITheme.TextSecondary, TextAlignmentOptions.Center, true);
+
+        stationHealthEmptyLabel = MakeLabel(tableObject.transform, "No station data yet.", 11f,
+            GameUITheme.TextSecondary, 20f);
+        stationHealthEmptyLabel.gameObject.name = "NoStationData";
+
+        Color[] colors =
+        {
+            new Color(0.33f, 0.79f, 0.65f, 1f),
+            new Color(0.89f, 0.46f, 0.46f, 1f),
+            new Color(0.89f, 0.71f, 0.33f, 1f),
+            new Color(0.72f, 0.76f, 0.81f, 1f)
+        };
+        for (int i = 0; i < 3; i++)
+        {
+            Transform row = CreateStationHealthRow(tableObject.transform,
+                "StationHealthRow" + i, 22f, true);
+            stationHealthStationLabels[i] = CreateStationHealthCell(row, "", 132f,
+                GameUITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, false);
+            stationHealthStationLabels[i].GetComponent<LayoutElement>().flexibleWidth = 1f;
+            for (int column = 0; column < 4; column++)
+                stationHealthValueLabels[i, column] = CreateStationHealthCell(row, "0%", 58f,
+                    colors[column], TextAlignmentOptions.Center, false);
+            row.gameObject.SetActive(false);
+        }
+    }
+
+    Transform CreateStationHealthRow(Transform parent, string name, float height, bool shaded)
+    {
+        var row = new GameObject(name, typeof(RectTransform), typeof(HorizontalLayoutGroup),
+            typeof(LayoutElement), typeof(Image));
+        row.transform.SetParent(parent, false);
+        Image background = row.GetComponent<Image>();
+        background.color = shaded ? new Color(1f, 1f, 1f, 0.035f) : Color.clear;
+        background.raycastTarget = false;
+        LayoutElement size = row.GetComponent<LayoutElement>();
+        size.minHeight = size.preferredHeight = height;
+        HorizontalLayoutGroup layout = row.GetComponent<HorizontalLayoutGroup>();
+        layout.spacing = 2f;
+        layout.padding = new RectOffset(2, 2, 0, 0);
+        layout.childAlignment = TextAnchor.MiddleLeft;
+        layout.childControlWidth = true;
+        layout.childControlHeight = true;
+        layout.childForceExpandWidth = false;
+        layout.childForceExpandHeight = false;
+        return row.transform;
+    }
+
+    TextMeshProUGUI CreateStationHealthCell(Transform parent, string value, float width,
+        Color color, TextAlignmentOptions alignment, bool header)
+    {
+        var cellObject = new GameObject("Cell", typeof(RectTransform),
+            typeof(TextMeshProUGUI), typeof(LayoutElement));
+        cellObject.transform.SetParent(parent, false);
+        TextMeshProUGUI label = cellObject.GetComponent<TextMeshProUGUI>();
+        if (TMP_Settings.defaultFontAsset != null) label.font = TMP_Settings.defaultFontAsset;
+        label.text = value;
+        label.fontSize = header ? 10f : 11f;
+        label.enableAutoSizing = true;
+        label.fontSizeMin = 9f;
+        label.fontSizeMax = header ? 10f : 11f;
+        label.fontStyle = header ? FontStyles.Bold : FontStyles.Normal;
+        label.color = color;
+        label.alignment = alignment;
+        label.textWrappingMode = TextWrappingModes.NoWrap;
+        label.overflowMode = TextOverflowModes.Truncate;
+        label.raycastTarget = false;
+        LayoutElement size = cellObject.GetComponent<LayoutElement>();
+        size.minWidth = width;
+        size.preferredWidth = width;
+        size.flexibleWidth = 0f;
+        size.minHeight = header ? 18f : 22f;
+        size.preferredHeight = size.minHeight;
+        return label;
+    }
+
     void BindSystemEfficiencyBar(Transform root)
     {
         systemEfficiencyRoot = root;
         if (root == null) return;
-        displayedEfficiencyStationCount = -1;
         for (int i = 0; i < displayedEfficiencyPercents.Length; i++)
             displayedEfficiencyPercents[i] = -1;
-        systemEfficiencyHeading = root.Find("EfficiencyHeader/StationHealth")?.GetComponent<TextMeshProUGUI>();
+        stationHealthTable = root.Find("StationHealthTable");
+        stationHealthHeaderRow = stationHealthTable != null
+            ? stationHealthTable.Find("StationHealthHeader") : null;
+        stationHealthEmptyLabel = stationHealthTable != null
+            ? stationHealthTable.Find("NoStationData")?.GetComponent<TextMeshProUGUI>() : null;
+        for (int i = 0; i < 3; i++)
+        {
+            Transform rowTransform = stationHealthTable != null
+                ? stationHealthTable.Find("StationHealthRow" + i) : null;
+            if (rowTransform == null) continue;
+            stationHealthStationLabels[i] = rowTransform.GetChild(0).GetComponent<TextMeshProUGUI>();
+            for (int column = 0; column < 4; column++)
+                stationHealthValueLabels[i, column] = rowTransform.GetChild(column + 1)
+                    .GetComponent<TextMeshProUGUI>();
+        }
         systemEfficiencyExplanation = root.Find("StateExplanation")?.GetComponent<TextMeshProUGUI>();
         systemEfficiencyDetailsRow = root.Find("StateButtons");
         if (systemEfficiencyDetailsRow != null)
@@ -1062,6 +1149,7 @@ public class WorkersUI : MonoBehaviour
         float blockedSeconds = 0f;
         float starvedSeconds = 0f;
         float idleSeconds = 0f;
+        leastEfficientStations.Clear();
         foreach (StationNode node in stations)
         {
             StationRuntimeMetrics metrics = node != null
@@ -1071,7 +1159,10 @@ public class WorkersUI : MonoBehaviour
             blockedSeconds += metrics.BlockedSeconds;
             starvedSeconds += metrics.StarvedSeconds;
             idleSeconds += metrics.IdleSeconds;
+            if (metrics.TotalSeconds > 0.01f)
+                AddLeastEfficientStation(node, metrics);
         }
+        RefreshStationHealthTable();
 
         float total = workingSeconds + blockedSeconds + starvedSeconds + idleSeconds;
         float[] exact = efficiencyExact;
@@ -1097,20 +1188,92 @@ public class WorkersUI : MonoBehaviour
             remainders[largest] = -1f;
         }
 
-        string sourceName = flow != null ? flow.flowName : null;
-        if (systemEfficiencyHeading != null && (sourceName != displayedEfficiencyFlowName
-            || stations.Count != displayedEfficiencyStationCount))
-        {
-            systemEfficiencyHeading.text = "Station Health · " + stations.Count;
-            displayedEfficiencyFlowName = sourceName;
-            displayedEfficiencyStationCount = stations.Count;
-        }
         for (int i = 0; i < systemEfficiencyButtonLabels.Length; i++)
             if (systemEfficiencyButtonLabels[i] != null && displayedEfficiencyPercents[i] != percents[i])
             {
                 systemEfficiencyButtonLabels[i].text = EfficiencyNames[i] + "  " + percents[i] + "%";
                 displayedEfficiencyPercents[i] = percents[i];
             }
+    }
+
+    void AddLeastEfficientStation(StationNode station, StationRuntimeMetrics metrics)
+    {
+        if (station == null || metrics == null) return;
+        StationHealthEntry entry = new StationHealthEntry
+        {
+            station = station,
+            metrics = metrics,
+            workingPercent = metrics.WorkingPercent
+        };
+        int insertAt = leastEfficientStations.Count;
+        for (int i = 0; i < leastEfficientStations.Count; i++)
+        {
+            if (entry.workingPercent < leastEfficientStations[i].workingPercent)
+            {
+                insertAt = i;
+                break;
+            }
+        }
+        if (insertAt >= 3) return;
+        leastEfficientStations.Insert(insertAt, entry);
+        if (leastEfficientStations.Count > 3)
+            leastEfficientStations.RemoveAt(3);
+    }
+
+    void RefreshStationHealthTable()
+    {
+        if (stationHealthTable == null) return;
+        bool hasStations = leastEfficientStations.Count > 0;
+        if (stationHealthHeaderRow != null)
+            stationHealthHeaderRow.gameObject.SetActive(hasStations);
+        if (stationHealthEmptyLabel != null)
+            stationHealthEmptyLabel.gameObject.SetActive(!hasStations);
+
+        for (int i = 0; i < stationHealthStationLabels.Length; i++)
+        {
+            Transform row = stationHealthTable.Find("StationHealthRow" + i);
+            if (row != null) row.gameObject.SetActive(i < leastEfficientStations.Count);
+            if (i >= leastEfficientStations.Count || stationHealthStationLabels[i] == null) continue;
+
+            StationHealthEntry entry = leastEfficientStations[i];
+            GetStationHealthPercents(entry.metrics);
+            stationHealthStationLabels[i].text = entry.station.DisplayName;
+            for (int column = 0; column < 4; column++)
+                if (stationHealthValueLabels[i, column] != null)
+                    stationHealthValueLabels[i, column].text = stationHealthPercents[column] + "%";
+        }
+    }
+
+    void GetStationHealthPercents(StationRuntimeMetrics metrics)
+    {
+        float total = metrics != null ? metrics.TotalSeconds : 0f;
+        if (total <= 0.01f)
+        {
+            stationHealthPercents[0] = stationHealthPercents[1] = stationHealthPercents[2] = 0;
+            stationHealthPercents[3] = 100;
+            return;
+        }
+
+        float[] exact = efficiencyExact;
+        exact[0] = metrics.WorkingSeconds * 100f / total;
+        exact[1] = metrics.BlockedSeconds * 100f / total;
+        exact[2] = metrics.StarvedSeconds * 100f / total;
+        exact[3] = metrics.IdleSeconds * 100f / total;
+        int assigned = 0;
+        for (int i = 0; i < exact.Length; i++)
+        {
+            stationHealthPercents[i] = Mathf.FloorToInt(exact[i]);
+            stationHealthRemainders[i] = exact[i] - stationHealthPercents[i];
+            assigned += stationHealthPercents[i];
+        }
+        for (int left = 100 - assigned; left > 0; left--)
+        {
+            int largest = 0;
+            for (int i = 1; i < stationHealthRemainders.Length; i++)
+                if (stationHealthRemainders[i] > stationHealthRemainders[largest]) largest = i;
+            stationHealthPercents[largest]++;
+            stationHealthRemainders[largest] = -1f;
+        }
     }
 
     void LayoutFlowPanel()
@@ -1176,101 +1339,6 @@ public class WorkersUI : MonoBehaviour
         layout.flexibleWidth = 0f;
     }
 
-    TMP_InputField MakeNameInput(Transform parent)
-    {
-        var go = new GameObject("FlowName", typeof(RectTransform), typeof(Image), typeof(TMP_InputField));
-        go.transform.SetParent(parent, false);
-        Image inputBackground = go.GetComponent<Image>();
-        inputBackground.color = new Color(0.1f, 0.12f, 0.17f, 1f);
-        inputBackground.raycastTarget = true;
-        var layout = go.AddComponent<LayoutElement>();
-        layout.minWidth = 110f;
-        layout.preferredWidth = 180f;
-        layout.flexibleWidth = 1f;
-        layout.minHeight = 34f;
-
-        var textObject = new GameObject("Text", typeof(RectTransform));
-        textObject.transform.SetParent(go.transform, false);
-        var rect = textObject.GetComponent<RectTransform>();
-        rect.anchorMin = Vector2.zero;
-        rect.anchorMax = Vector2.one;
-        rect.offsetMin = new Vector2(8f, 2f);
-        rect.offsetMax = new Vector2(-8f, -2f);
-        var text = textObject.AddComponent<TextMeshProUGUI>();
-        if (TMP_Settings.defaultFontAsset != null) text.font = TMP_Settings.defaultFontAsset;
-        text.fontSize = 16f;
-        text.color = Color.white;
-        text.raycastTarget = false;
-        text.alignment = TextAlignmentOptions.Left;
-        text.textWrappingMode = TextWrappingModes.NoWrap;
-        text.overflowMode = TextOverflowModes.Truncate;
-        text.enableAutoSizing = true;
-        text.fontSizeMin = 13f;
-        text.fontSizeMax = 16f;
-
-        var placeholderGo = new GameObject("Placeholder", typeof(RectTransform));
-        placeholderGo.transform.SetParent(go.transform, false);
-        var phRect = placeholderGo.GetComponent<RectTransform>();
-        phRect.anchorMin = Vector2.zero;
-        phRect.anchorMax = Vector2.one;
-        phRect.offsetMin = new Vector2(8f, 2f);
-        phRect.offsetMax = new Vector2(-8f, -2f);
-        var placeholder = placeholderGo.AddComponent<TextMeshProUGUI>();
-        if (TMP_Settings.defaultFontAsset != null) placeholder.font = TMP_Settings.defaultFontAsset;
-        placeholder.text = "Flow name";
-        placeholder.fontSize = 15f;
-        placeholder.fontStyle = FontStyles.Italic;
-        placeholder.color = new Color(1f, 1f, 1f, 0.35f);
-        placeholder.raycastTarget = false;
-        placeholder.alignment = TextAlignmentOptions.Left;
-        placeholder.textWrappingMode = TextWrappingModes.NoWrap;
-        placeholder.overflowMode = TextOverflowModes.Truncate;
-
-        var input = go.GetComponent<TMP_InputField>();
-        input.textComponent = text;
-        input.placeholder = placeholder;
-        input.textViewport = rect;
-        input.lineType = TMP_InputField.LineType.SingleLine;
-        input.targetGraphic = inputBackground;
-        input.navigation = new Navigation { mode = Navigation.Mode.None };
-        input.characterLimit = ProductionFlowPlan.MaxNameLength;
-        input.onSelect.AddListener(OnFlowNameSelected);
-        input.onEndEdit.AddListener(OnFlowNameEdited);
-        return input;
-    }
-
-    void OnFlowNameSelected(string value)
-    {
-        flowNameEditStarted = true;
-        flowNameAtEditStart = production != null && production.SelectedFlow != null
-            ? production.SelectedFlow.flowName : value;
-    }
-
-    void OnFlowNameEdited(string value)
-    {
-        if (!flowNameEditStarted) return;
-        flowNameEditStarted = false;
-        if (production == null) return;
-        ProductionFlowPlan selectedFlow = production.SelectedFlow;
-        if (selectedFlow == null) return;
-        if (!string.Equals(value, flowNameAtEditStart, System.StringComparison.Ordinal))
-            selectedFlow.SetName(value);
-        string clean = production.SelectedFlow.flowName;
-        if (production.SelectedFlow.workers != null)
-        {
-            foreach (KitchenEmployee worker in production.SelectedFlow.workers)
-                if (worker != null)
-                    worker.assignedFlowName = clean;
-        }
-        if (flowNameInput != null && flowNameInput.text != clean)
-            flowNameInput.SetTextWithoutNotify(clean);
-        RebuildFlowListRow();
-        RebuildWorkerRow(production.SelectedFlow);
-        ConfigureWorkerAssignmentButtons();
-        UpdateFlowHeader();
-        LayoutFlowPanel();
-    }
-
     Button MakeChip(Transform parent, string label, float width)
     {
         var go = new GameObject(label, typeof(RectTransform), typeof(Image), typeof(Button));
@@ -1305,38 +1373,6 @@ public class WorkersUI : MonoBehaviour
         return go.GetComponent<Button>();
     }
 
-    void WireFlowActionButtons()
-    {
-        if (createFlowButton == null && flowPanel != null)
-            createFlowButton = flowPanel.Find("ProductionFlowsPanel/FlowHeader/CreateFlow")?.GetComponent<Button>()
-                ?? flowPanel.Find("FlowHeader/CreateFlow")?.GetComponent<Button>()
-                ?? flowPanel.Find("ActionsRow/CreateFlow")?.GetComponent<Button>()
-                ?? flowPanel.Find("FlowListRow/CreateFlow")?.GetComponent<Button>();
-        if (createFlowButton != null)
-        {
-            createFlowButton.onClick.RemoveAllListeners();
-            createFlowButton.gameObject.SetActive(false);
-        }
-
-        editFlowButton = null;
-        if (flowPanel != null)
-            editFlowButton = flowPanel.Find("ProductionFlowsPanel/FlowActionRow/EditFlow")?.GetComponent<Button>()
-                ?? flowPanel.Find("FlowActionRow/EditFlow")?.GetComponent<Button>()
-                ?? flowPanel.Find("FlowHeader/EditFlow")?.GetComponent<Button>()
-                ?? flowPanel.Find("ActionsRow/EditFlow")?.GetComponent<Button>()
-                ?? flowPanel.Find("FlowListRow/EditFlow")?.GetComponent<Button>();
-        if (editFlowButton != null)
-        {
-            editFlowButton.onClick.RemoveAllListeners();
-            editFlowButton.gameObject.SetActive(false);
-        }
-        if (deleteFlowButton != null)
-        {
-            deleteFlowButton.onClick.RemoveAllListeners();
-            deleteFlowButton.gameObject.SetActive(false);
-        }
-    }
-
     void RebuildFlowListRow()
     {
         if (flowListRow == null || flowTabsContent == null || production == null) return;
@@ -1348,7 +1384,7 @@ public class WorkersUI : MonoBehaviour
         {
             ProductionFlowPlan flow = production.productionFlows[i];
             rebuild = displayedTabFlows[i] != flow
-                || displayedTabNames[i] != flow?.flowName
+                || displayedTabKeys[i] != GetFlowTabKey(flow)
                 || (flow != null && displayedTabButtons[i] == null);
         }
 
@@ -1361,7 +1397,7 @@ public class WorkersUI : MonoBehaviour
                 Destroy(oldTab);
             }
             displayedTabFlows.Clear();
-            displayedTabNames.Clear();
+            displayedTabKeys.Clear();
             displayedTabButtons.Clear();
             displayedSelectedTab = -1;
         }
@@ -1374,7 +1410,7 @@ public class WorkersUI : MonoBehaviour
             if (rebuild)
             {
                 displayedTabFlows.Add(flow);
-                displayedTabNames.Add(flow?.flowName);
+                displayedTabKeys.Add(GetFlowTabKey(flow));
                 displayedTabButtons.Add(null);
             }
             if (flow == null) continue;
@@ -1383,8 +1419,10 @@ public class WorkersUI : MonoBehaviour
             Button chip = displayedTabButtons[i];
             if (rebuild)
             {
-                string label = string.IsNullOrEmpty(flow.flowName) ? ("Flow " + (i + 1)) : flow.flowName;
-                chip = MakeChip(flowTabsContent, label, Mathf.Clamp(18f + label.Length * 7f, 82f, 260f));
+                ItemDefinition output;
+                string label = GetFlowTabLabel(flow, i, out output);
+                chip = MakeFlowTab(flowTabsContent, label, output,
+                    Mathf.Clamp(76f + label.Length * 6f, 120f, 210f));
                 chip.gameObject.name = "FlowTab_" + (i + 1);
                 displayedTabButtons[i] = chip;
                 chip.onClick.AddListener(() =>
@@ -1412,9 +1450,100 @@ public class WorkersUI : MonoBehaviour
             LayoutRebuilder.ForceRebuildLayoutImmediate(tabsRect);
         if (rebuild && flowTabsScroll != null)
             LayoutRebuilder.MarkLayoutForRebuild(flowTabsScroll.transform as RectTransform);
+    }
 
-        if (deleteFlowButton != null && deleteFlowButton.gameObject.activeSelf)
-            deleteFlowButton.gameObject.SetActive(false);
+    string GetFlowTabKey(ProductionFlowPlan flow)
+    {
+        List<ItemDefinition> products = WorkerFlowAssigner.GetTerminalMenuProducts(flow);
+        if (products.Count == 0) return "No output";
+        var key = new System.Text.StringBuilder();
+        foreach (ItemDefinition item in products)
+            key.Append(item != null ? item.GetInstanceID() : 0).Append('|');
+        return key.ToString();
+    }
+
+    string GetFlowTabLabel(ProductionFlowPlan flow, int flowIndex, out ItemDefinition previewItem)
+    {
+        List<ItemDefinition> products = WorkerFlowAssigner.GetTerminalMenuProducts(flow);
+        previewItem = products.Count > 0 ? products[0] : null;
+        if (previewItem == null) return "No output";
+
+        string itemName = KitchenInventory.Instance != null
+            ? KitchenInventory.Instance.GetDisplayName(previewItem)
+            : (!string.IsNullOrWhiteSpace(previewItem.itemName) ? previewItem.itemName : previewItem.name);
+        int matchingFlows = 0;
+        int matchingIndex = 0;
+        for (int i = 0; i < production.productionFlows.Count; i++)
+        {
+            List<ItemDefinition> otherProducts = WorkerFlowAssigner.GetTerminalMenuProducts(
+                production.productionFlows[i]);
+            if (otherProducts.Count == 0 || otherProducts[0] != previewItem) continue;
+            matchingFlows++;
+            if (i <= flowIndex) matchingIndex++;
+        }
+
+        string label = itemName;
+        if (matchingFlows > 1) label += " #" + matchingIndex;
+        if (products.Count > 1) label += " +" + (products.Count - 1);
+        return label;
+    }
+
+    Button MakeFlowTab(Transform parent, string label, ItemDefinition previewItem, float width)
+    {
+        var go = new GameObject("FlowTab", typeof(RectTransform), typeof(Image),
+            typeof(Button), typeof(LayoutElement), typeof(HorizontalLayoutGroup));
+        go.transform.SetParent(parent, false);
+        Image background = go.GetComponent<Image>();
+        background.color = HudTabColors.Idle;
+        LayoutElement size = go.GetComponent<LayoutElement>();
+        size.minWidth = size.preferredWidth = width;
+        size.flexibleWidth = 0f;
+        size.minHeight = size.preferredHeight = 32f;
+        HorizontalLayoutGroup layout = go.GetComponent<HorizontalLayoutGroup>();
+        layout.padding = new RectOffset(5, 5, 2, 2);
+        layout.spacing = 5f;
+        layout.childAlignment = TextAnchor.MiddleLeft;
+        layout.childControlWidth = true;
+        layout.childControlHeight = true;
+        layout.childForceExpandWidth = false;
+        layout.childForceExpandHeight = false;
+
+        var previewObject = new GameObject("ItemPreview", typeof(RectTransform),
+            typeof(RawImage), typeof(LayoutElement));
+        previewObject.transform.SetParent(go.transform, false);
+        LayoutElement previewSize = previewObject.GetComponent<LayoutElement>();
+        previewSize.minWidth = previewSize.preferredWidth = 26f;
+        previewSize.minHeight = previewSize.preferredHeight = 26f;
+        RawImage preview = previewObject.GetComponent<RawImage>();
+        Texture texture = previewItem != null
+            ? ItemPreviewThumbnails.GetPrefab(previewItem.prefab, previewItem.itemName)
+            : null;
+        if (texture == null && previewItem != null && previewItem.previewIcon != null)
+            texture = previewItem.previewIcon.texture;
+        preview.texture = texture;
+        preview.color = texture != null ? Color.white : Color.clear;
+        preview.raycastTarget = false;
+
+        var labelObject = new GameObject("Label", typeof(RectTransform),
+            typeof(TextMeshProUGUI), typeof(LayoutElement));
+        labelObject.transform.SetParent(go.transform, false);
+        TextMeshProUGUI text = labelObject.GetComponent<TextMeshProUGUI>();
+        if (TMP_Settings.defaultFontAsset != null) text.font = TMP_Settings.defaultFontAsset;
+        text.text = label;
+        text.fontSize = 13f;
+        text.alignment = TextAlignmentOptions.MidlineLeft;
+        text.color = Color.white;
+        text.raycastTarget = false;
+        text.textWrappingMode = TextWrappingModes.NoWrap;
+        text.overflowMode = TextOverflowModes.Truncate;
+        text.enableAutoSizing = true;
+        text.fontSizeMin = 10f;
+        text.fontSizeMax = 13f;
+        LayoutElement textSize = labelObject.GetComponent<LayoutElement>();
+        textSize.minWidth = 0f;
+        textSize.flexibleWidth = 1f;
+
+        return go.GetComponent<Button>();
     }
 
     void RebuildStepRow()
@@ -1477,34 +1606,6 @@ public class WorkersUI : MonoBehaviour
         }
     }
 
-    void RebuildWorkerRow(ProductionFlowPlan flow)
-    {
-        if (workerRow == null) return;
-        for (int i = workerRow.childCount - 1; i >= 0; i--)
-            Destroy(workerRow.GetChild(i).gameObject);
-        workerAssignmentSummary = MakeLabel(workerRow, "No flow selected.", 14f,
-            new Color(0.9f, 0.92f, 0.96f, 1f), 42f);
-        workerAssignmentSummary.gameObject.name = "WorkerAssignmentSummary";
-        workerAssignmentSummary.textWrappingMode = TextWrappingModes.Normal;
-        var summaryLayout = workerAssignmentSummary.GetComponent<LayoutElement>();
-        if (summaryLayout != null)
-        {
-            summaryLayout.minWidth = 120f;
-            summaryLayout.flexibleWidth = 1f;
-        }
-
-        if (flow != null)
-        {
-            int assignedCount = 0;
-            if (flow.workers != null)
-                foreach (KitchenEmployee worker in flow.workers)
-                    if (worker != null) assignedCount++;
-            workerAssignmentSummary.text = assignedCount > 0
-                ? "Assigned · " + assignedCount + (assignedCount == 1 ? " worker" : " workers")
-                : "No workers assigned. Use Assign below.";
-        }
-    }
-
     void RefreshFlowSection()
     {
         try
@@ -1516,20 +1617,6 @@ public class WorkersUI : MonoBehaviour
             production.RefreshAutomaticProductionFlowNames();
             RefreshSystemEfficiency();
             ProductionFlowPlan flow = production.productionFlows[production.selectedFlowIndex];
-            bool canEditFlow = ManagementModeController.Instance == null
-                || !ManagementModeController.Instance.IsCapturingFlow;
-            if (createFlowButton != null && createFlowButton.gameObject.activeSelf)
-                createFlowButton.gameObject.SetActive(false);
-            if (flowNameInput != null) flowNameInput.interactable = canEditFlow;
-            Button editButton = flowPanel != null
-                ? flowPanel.Find("ProductionFlowsPanel/FlowActionRow/EditFlow")?.GetComponent<Button>()
-                    ?? flowPanel.Find("FlowActionRow/EditFlow")?.GetComponent<Button>()
-                    ?? flowPanel.Find("FlowHeader/EditFlow")?.GetComponent<Button>()
-                    ?? flowPanel.Find("ActionsRow/EditFlow")?.GetComponent<Button>()
-                    ?? flowPanel.Find("FlowListRow/EditFlow")?.GetComponent<Button>()
-                : null;
-            if (editButton != null && editButton.gameObject.activeSelf)
-                editButton.gameObject.SetActive(false);
             UpdateFlowHeader();
             if (flow != null
                 && (ManagementModeController.Instance == null || !ManagementModeController.Instance.IsCapturingFlow))
@@ -1539,10 +1626,7 @@ public class WorkersUI : MonoBehaviour
 
             RebuildFlowListRow();
             RebuildStepRow();
-            RebuildWorkerRow(flow);
             ConfigureWorkerAssignmentButtons();
-            if (flowNameInput != null && !flowNameInput.isFocused && flowNameInput.text != flow.flowName)
-                flowNameInput.SetTextWithoutNotify(flow.flowName);
             WorkerAssignmentLinkVisuals.SetFocusedFlow(flow);
 
             if (flowStatus == null)
@@ -1553,7 +1637,7 @@ public class WorkersUI : MonoBehaviour
 
             if (flow.stations.Count == 0 && (flow.stepIds == null || flow.stepIds.Count == 0))
             {
-                flowStatus.text = "Drag from one station to another in the kitchen to create a flow.";
+                flowStatus.text = "Drag between stations to create a flow.";
                 AppendShiftWorkerHint();
                 LayoutFlowPanel();
                 return;
@@ -1561,22 +1645,12 @@ public class WorkersUI : MonoBehaviour
 
             var layout = WorkflowAnalysis.AnalyzeFlowLayout(flow);
             var sb = new System.Text.StringBuilder();
-            int stationCount = flow.stations != null ? flow.stations.Count : 0;
-            int workerCount = flow.workers != null ? flow.workers.Count : 0;
             sb.Append("<b>Output</b>  ").Append(FormatItemRate(layout.effectiveOutputPerMinute))
-                .Append(" / ").Append(FormatItemRate(layout.stationCapacityPerMinute)).Append(" items/min");
-            sb.Append("\n<b>Workers</b>  ").Append(workerCount).Append(" assigned");
-            if (layout.usesScheduledForecast)
+                .Append(" / ").Append(FormatItemRate(layout.stationCapacityPerMinute))
+                .Append(" items/min  |  <b>Delivered</b> ")
+                .Append(FormatItemRate(layout.actualOutputPerMinute)).Append("/min");
+            if (!layout.usesScheduledForecast)
             {
-                sb.Append(" · Next minute ").Append(layout.next60Output).Append(" items")
-                    .Append("\n<b>Delivered recently</b>  ")
-                    .Append(FormatItemRate(layout.actualOutputPerMinute)).Append(" items/min");
-            }
-            else
-            {
-                sb.Append(" · ").Append(stationCount).Append(" stations")
-                    .Append("\n<b>Delivered recently</b>  ")
-                    .Append(FormatItemRate(layout.actualOutputPerMinute)).Append(" items/min");
                 if (layout.transportShortfallPerMinute > 0.01f)
                 {
                     int extraWorkers = WorkflowAnalysis.GetBaseWorkersNeeded(layout.transportShortfallPerMinute);
@@ -1586,7 +1660,6 @@ public class WorkersUI : MonoBehaviour
                         .Append("</color>");
                 }
             }
-            sb.Append("\n<size=11>Drag between stations to connect them. Click a flow line to remove a link.</size>");
             flowStatus.text = sb.ToString();
             AppendShiftWorkerHint();
             LayoutFlowPanel();
@@ -1606,7 +1679,7 @@ public class WorkersUI : MonoBehaviour
         if (flowStatus == null || GameTimeManager.Instance == null
             || !GameTimeManager.Instance.IsShiftInProgress)
             return;
-        flowStatus.text += "\n<color=#77C7A5>Worker moves take effect after their current delivery.</color>";
+        flowStatus.text += "\n<color=#77C7A5>Worker moves apply after delivery.</color>";
     }
 
     string GetRawResourceName(ItemDefinition resource)
@@ -1843,8 +1916,8 @@ public class WorkersUI : MonoBehaviour
             typeof(VerticalLayoutGroup));
         header.transform.SetParent(parent, false);
         var size = header.GetComponent<LayoutElement>();
-        size.minHeight = 88f;
-        size.preferredHeight = 88f;
+        size.minHeight = 66f;
+        size.preferredHeight = 66f;
         size.flexibleWidth = 1f;
 
         var layout = header.GetComponent<VerticalLayoutGroup>();
@@ -1861,11 +1934,6 @@ public class WorkersUI : MonoBehaviour
             new Color(0.94f, 0.76f, 0.34f, 1f), 24f);
         title.gameObject.name = "Title";
         title.fontStyle = FontStyles.Bold;
-        TextMeshProUGUI hint = MakeLabel(header.transform,
-            "Drag a worker to a flow above, or assign them from their card.", 14f,
-            new Color(0.82f, 0.86f, 0.92f, 1f), 20f);
-        hint.gameObject.name = "Hint";
-
         Transform hireRow = MakeRow(header.transform, "HireRow", 36f);
         HorizontalLayoutGroup hireRowLayout = hireRow.GetComponent<HorizontalLayoutGroup>();
         if (hireRowLayout != null) hireRowLayout.childAlignment = TextAnchor.MiddleRight;

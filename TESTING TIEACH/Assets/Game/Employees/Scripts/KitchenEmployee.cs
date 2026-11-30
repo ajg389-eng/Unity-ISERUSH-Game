@@ -959,6 +959,7 @@ public partial class KitchenEmployee : MonoBehaviour
 
     float stateTimer;
     List<Vector3> path = new List<Vector3>();
+    readonly List<Vector3> routeEstimateScratch = new List<Vector3>();
     CapsuleCollider movementCapsule;
     Vector3 pathDestination;
     Vector3 pathRequestTarget;
@@ -1405,7 +1406,9 @@ public partial class KitchenEmployee : MonoBehaviour
         if (station == null) return float.PositiveInfinity;
         Vector3 destination = station.transform.position;
         if (grid == null) return Vector3.Distance(transform.position, destination);
-        List<Vector3> route = grid.GetPath(transform.position, grid.GetCellCenter(destination));
+        grid.GetPath(transform.position, grid.GetCellCenter(destination), 0f,
+            routeEstimateScratch);
+        List<Vector3> route = routeEstimateScratch;
         if (route == null || route.Count == 0)
             return Vector3.Distance(transform.position, destination) * 4f;
         // Measure grid edges, not Euclidean length. Diagonal and cardinal
@@ -4744,7 +4747,7 @@ public partial class KitchenEmployee : MonoBehaviour
             else
             {
                 Vector3 pathQuery = grid.GetCellCenter(exactTarget);
-                path = grid.GetPath(transform.position, pathQuery, movementRadius);
+                grid.GetPath(transform.position, pathQuery, movementRadius, path);
             }
             float maxApproach = grid.cellSize * 1.25f;
 

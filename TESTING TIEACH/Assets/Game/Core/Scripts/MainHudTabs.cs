@@ -86,6 +86,7 @@ public class MainHudTabs : MonoBehaviour
 
     public void PrepareWorkspaceTabForNextOpen(int index)
     {
+        if (index == 2) index = 1;
         if (index >= 0 && index < workspaceTabButtons.Length)
             selectedWorkspaceTab = index;
     }
@@ -552,7 +553,7 @@ public class MainHudTabs : MonoBehaviour
 
         EnsureWorkspaceTabs();
         if (index < 0 || index >= workspaceTabButtons.Length) return;
-        if (index == 2 && !MilestoneFeatures.SupplyPlanningUnlocked) return;
+        if (index == 2) index = 1;
         if (OnboardingTutorial.IsFeatureLocked(WorkspaceTabButton(index))) return;
 
         bool buildTab = index == 0 || index == 3;
@@ -743,8 +744,13 @@ public class MainHudTabs : MonoBehaviour
         {
             Button button = workspaceTabButtons[i];
             if (button == null) continue;
-            bool phaseAllowsTab = !flowCaptureOpen && (!buildLocked || i != 3)
-                && (i != 2 || MilestoneFeatures.SupplyPlanningUnlocked);
+            if (i == 2)
+            {
+                button.interactable = false;
+                if (button.gameObject.activeSelf) button.gameObject.SetActive(false);
+                continue;
+            }
+            bool phaseAllowsTab = !flowCaptureOpen && (!buildLocked || i != 3);
             button.interactable = phaseAllowsTab && !OnboardingTutorial.IsFeatureLocked(button);
             if (!phaseAllowsTab)
             {

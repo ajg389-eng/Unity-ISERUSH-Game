@@ -158,6 +158,7 @@ public class ManagementModeController : MonoBehaviour
     readonly Dictionary<GameObject, GameObject> editBackupOutputs = new Dictionary<GameObject, GameObject>();
     readonly List<StationSelectionHighlight> flowCaptureHighlights = new List<StationSelectionHighlight>();
     StationNode activeFlowNode;
+    BuildPlacer cachedBuildPlacer;
 
     public bool IsCapturingFlow => capturedFlow != null;
     public ProductionFlowPlan CapturedFlow => capturedFlow;
@@ -264,6 +265,13 @@ public class ManagementModeController : MonoBehaviour
         WorkerAssignmentLinkVisuals.SetFocusedFlow(flow);
     }
 
+    BuildPlacer GetBuildPlacer()
+    {
+        if (cachedBuildPlacer == null)
+            cachedBuildPlacer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
+        return cachedBuildPlacer;
+    }
+
     void Update()
     {
         if (!IsManageMode)
@@ -339,7 +347,7 @@ public class ManagementModeController : MonoBehaviour
         // must not let a stale placement/drag state swallow flow mouse events.
         if (!IsCapturingFlow && MainHudTabs.IsKitchenWorkspaceOpen)
         {
-            BuildPlacer placer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
+            BuildPlacer placer = GetBuildPlacer();
             if (placer != null && (placer.IsPlacing || placer.IsDragging))
             {
                 CancelOutputDrag();
@@ -1174,8 +1182,7 @@ public class ManagementModeController : MonoBehaviour
         Sfx.Play(SfxId.StationSelect);
         SetSelectedStation(node);
         if (MainHudTabs.IsKitchenWorkspaceOpen)
-            FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include)
-                ?.SelectStationForUnifiedWorkspace(node.gameObject);
+            GetBuildPlacer()?.SelectStationForUnifiedWorkspace(node.gameObject);
         pending = PendingAction.None;
         EnsurePopup();
         if (stationPopup != null)
@@ -3549,8 +3556,7 @@ public class ManagementModeController : MonoBehaviour
         SetStationHighlighted(selectedStation, false);
         selectedStation = null;
         if (MainHudTabs.IsKitchenWorkspaceOpen)
-            FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include)
-                ?.SelectStationForUnifiedWorkspace(null);
+            GetBuildPlacer()?.SelectStationForUnifiedWorkspace(null);
         selectedHighlight = null;
         HidePopup();
         if (IsCapturingFlow && capturedFlow != null)
@@ -3679,7 +3685,7 @@ public class ManagementModeController : MonoBehaviour
 
         // The unified Kitchen workspace shares input with BuildPlacer. Clear
         // any pending placement or station move before flow capture takes over.
-        BuildPlacer placer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
+        BuildPlacer placer = GetBuildPlacer();
         if (placer != null)
         {
             placer.CancelPlacement();
@@ -4496,7 +4502,7 @@ public class ManagementModeController : MonoBehaviour
         // Use Build mode's object resolver first. It accounts for station
         // colliders, counter slots, and floor footprints, keeping the same placed
         // object under the pointer selected in both modes.
-        BuildPlacer buildPlacer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
+        BuildPlacer buildPlacer = GetBuildPlacer();
         if (buildPlacer != null)
         {
             StationNode placedStation = FindStationOnPlacedObject(
@@ -4518,28 +4524,10 @@ public class ManagementModeController : MonoBehaviour
                 return node;
         }
 
-        // Some station models have no collider on the visible mesh. Use the
-        // rendered model bounds as a fallback, excluding the green worker
-        // interaction tiles so those highlights never become click targets.
-        StationNode nearestStation = null;
-        float nearestDistance = float.MaxValue;
-        StationNode[] stations = FindObjectsByType<StationNode>(
-            FindObjectsInactive.Exclude, FindObjectsSortMode.None);
-        foreach (StationNode station in stations)
-        {
-            if (station == null || !station.gameObject.activeInHierarchy
-                || !TryGetFlowStationBounds(station.gameObject, out Bounds bounds)
-                || !bounds.IntersectRay(ray, out float distance))
-                continue;
-
-            if (distance < nearestDistance)
-            {
-                nearestStation = station;
-                nearestDistance = distance;
-            }
-        }
-
-        return nearestStation;
+        // Ordinary station selection requires a collider hit on the model.
+        // Floor footprints and renderer bounds can include empty cells and the
+        // green interaction tiles, so they must not start selection or moving.
+        return null;
     }
 
     static StationNode FindStationOnPlacedObject(GameObject placedObject)
@@ -4567,7 +4555,7 @@ public class ManagementModeController : MonoBehaviour
         // Reuse Build mode's object resolver first so flow capture targets the
         // same placed station, including stations selected through their floor
         // footprint or a counter slot.
-        BuildPlacer buildPlacer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
+        BuildPlacer buildPlacer = GetBuildPlacer();
         if (buildPlacer != null)
         {
             StationNode placedStation = FindStationOnPlacedObject(

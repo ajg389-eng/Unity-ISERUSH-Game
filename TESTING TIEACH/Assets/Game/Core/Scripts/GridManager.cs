@@ -499,7 +499,6 @@ public class GridManager : MonoBehaviour
                 && y >= startY && y < startY + sizeY;
             Node node = Nodes[x, y];
             if (!insideCandidateBody && node.occupied) return false;
-
             int ignoredReservations = 0;
             if (ignoredHighlightOwner != null
                 && interactionBuildReservations.TryGetValue(ignoredHighlightOwner,
@@ -917,20 +916,36 @@ public class GridManager : MonoBehaviour
     /// at every route cell. Returns cell-center world positions.
     /// </summary>
     public List<Vector3> GetPath(Vector3 fromWorld, Vector3 toWorld, float clearanceRadius = 0f)
-        => GetPath(fromWorld, toWorld, clearanceRadius, null);
+    {
+        var result = new List<Vector3>();
+        GetPath(fromWorld, toWorld, clearanceRadius, result);
+        return result;
+    }
+
+    /// <summary>Fills a caller-owned list to avoid allocating a route per request.</summary>
+    public void GetPath(Vector3 fromWorld, Vector3 toWorld, float clearanceRadius,
+        List<Vector3> result)
+    {
+        if (result == null) return;
+        GetPath(fromWorld, toWorld, clearanceRadius, null, result);
+    }
 
     // Build releases the old footprint during a move. Treat its new cells as
     // blocked for this overlay only, without changing occupancy or simulation.
     internal List<Vector3> GetPreviewPath(Vector3 fromWorld, Vector3 toWorld,
         IReadOnlyList<RectInt> previewFootprints)
-        => GetPath(fromWorld, toWorld, 0f, previewFootprints);
+    {
+        var result = new List<Vector3>();
+        GetPath(fromWorld, toWorld, 0f, previewFootprints, result);
+        return result;
+    }
 
-    List<Vector3> GetPath(Vector3 fromWorld, Vector3 toWorld, float clearanceRadius,
-        IReadOnlyList<RectInt> previewFootprints)
+    void GetPath(Vector3 fromWorld, Vector3 toWorld, float clearanceRadius,
+        IReadOnlyList<RectInt> previewFootprints, List<Vector3> result)
     {
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
-        try { return GetPathInternal(fromWorld, toWorld, clearanceRadius, previewFootprints); }
+        try { GetPathInternal(fromWorld, toWorld, clearanceRadius, previewFootprints, result); }
         finally
         {
             if (pathTimingFrame != Time.frameCount)
@@ -949,7 +964,7 @@ public class GridManager : MonoBehaviour
             }
         }
 #else
-        return GetPathInternal(fromWorld, toWorld, clearanceRadius, previewFootprints);
+        GetPathInternal(fromWorld, toWorld, clearanceRadius, previewFootprints, result);
 #endif
     }
 
@@ -959,27 +974,27 @@ public class GridManager : MonoBehaviour
     static float nextPathTimingReport;
 #endif
 
-    List<Vector3> GetPathInternal(Vector3 fromWorld, Vector3 toWorld, float clearanceRadius,
-        IReadOnlyList<RectInt> previewFootprints)
+    void GetPathInternal(Vector3 fromWorld, Vector3 toWorld, float clearanceRadius,
+        IReadOnlyList<RectInt> previewFootprints, List<Vector3> result)
     {
-        var result = new List<Vector3>();
-        if (Nodes == null || Width == 0 || Height == 0) return result;
+        result.Clear();
+        if (Nodes == null || Width == 0 || Height == 0) return;
 
         WorldToCell(fromWorld, out int sx, out int sy);
         WorldToCell(toWorld, out int tx, out int ty);
         sx = Mathf.Clamp(sx, 0, Width - 1);
         sy = Mathf.Clamp(sy, 0, Height - 1);
         if (!FindNearestWalkable(tx, ty, clearanceRadius, out int gx, out int gy,
-            previewFootprints)) return result;
+            previewFootprints)) return;
         if (!IsWalkableForRadius(sx, sy, clearanceRadius, previewFootprints)
             && !FindNearestWalkable(sx, sy, clearanceRadius, out sx, out sy,
-                previewFootprints)) return result;
+                previewFootprints)) return;
 
         // Already on the goal cell — still return that cell center so the worker can snap to it
         if (sx == gx && sy == gy)
         {
             result.Add(CellToWorld(gx, gy));
-            return result;
+            return;
         }
 
         var open = pathOpen;
@@ -1025,7 +1040,7 @@ public class GridManager : MonoBehaviour
                 SimplifyPathInPlace(path);
                 foreach (var c in path)
                     result.Add(CellToWorld(c.Item1, c.Item2));
-                return result;
+                return;
             }
 
             // Iterate the fixed neighbor set directly. The previous iterator method
@@ -1048,7 +1063,6 @@ public class GridManager : MonoBehaviour
                 parent[(nx, ny)] = (cur.x, cur.y);
             }
         }
-        return result;
     }
 
     static float Heuristic(int x, int y, int gx, int gy)

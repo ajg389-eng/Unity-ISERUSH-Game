@@ -285,12 +285,18 @@ public class InventoryItemCardUI : MonoBehaviour
     {
         var inventory = GetInventory();
         bool canPlace = boundItem != null && inventory != null && inventory.GetCount(boundItem) > 0;
+        bool canBeginPlacement = boundItem != null && inventory != null
+            && inventory.CanBeginPlacement(boundItem);
         bool atUniquePlacementLimit = boundItem != null && inventory != null
             && inventory.IsAtUniquePlacementLimit(boundItem);
         if (qtyText != null)
             qtyText.text = Mathf.Max(0, owned).ToString();
         if (buyButton != null)
-            buyButton.interactable = (canPlace || !atUniquePlacementLimit) && !tutorialLocked && !designLocked;
+            buyButton.interactable = canBeginPlacement && !tutorialLocked && !designLocked;
+        if (selectButtons != null)
+            foreach (var button in selectButtons)
+                if (button != null)
+                    button.interactable = canBeginPlacement && !tutorialLocked && !designLocked;
         if (priceText != null)
         {
             if (canPlace) priceText.text = "PLACE";

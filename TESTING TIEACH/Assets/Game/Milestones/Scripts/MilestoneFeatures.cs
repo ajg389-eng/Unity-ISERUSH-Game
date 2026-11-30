@@ -74,7 +74,7 @@ public static class MilestoneFeatures
                 return new[]
                 {
                     "Cheese Bacon Fries", "Whipped Cream Sprinkle Shake", "Super Burger",
-                    "Supplier capacity upgrades up to 80 items/min"
+                    "Supplier capacity upgrades up to 400 ingredients/min"
                 };
             default:
                 return System.Array.Empty<string>();

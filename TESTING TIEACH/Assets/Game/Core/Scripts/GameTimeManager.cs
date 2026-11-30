@@ -322,6 +322,7 @@ public class GameTimeManager : MonoBehaviour
         {
             StoreStatisticsManager.Instance?.RecordShiftCompleted(CurrentDay);
             OnShiftEnding?.Invoke();
+            ProductionManager.Instance?.ApplyShiftOperatingCosts();
         }
         // Clear service state before the end-of-day autosave and summary.
         CustomerAI.DespawnAllCustomers();

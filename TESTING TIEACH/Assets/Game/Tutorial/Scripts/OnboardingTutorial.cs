@@ -33,8 +33,7 @@ public class OnboardingTutorial : MonoBehaviour
     const int OptimizationChangeStep = 18;
     const int OptimizationReviewStep = 19;
     const int OptimizationLiveStep = 20;
-    const int SupplyApplyPage = 2;
-    const int SupplyTourLastPage = 3;
+    const int SupplyTourLastPage = 0;
     const float SupplyDeliveryArrivalGraceSeconds = 45f;
     const int BaselineRunCustomerCount = 15;
     const float BaselineRunDurationSeconds = 180f;
@@ -557,6 +556,13 @@ public class OnboardingTutorial : MonoBehaviour
         Instance.RefreshAdvanceGate();
     }
 
+    public static void NotifySupplierRateChanged()
+    {
+        if (Instance == null || !Instance.running || !Instance.IsSupplyLesson) return;
+        Instance.RefreshAdvanceGate();
+        Instance.RefreshControlHighlights();
+    }
+
     public static void NotifyTutorialShiftStarted()
     {
         if (!IsCurrentStep(step => step.requireShiftStarted)) return;
@@ -915,6 +921,17 @@ public class OnboardingTutorial : MonoBehaviour
     bool tutorialShiftStarted;
     int businessOverviewStage;
     int businessFlowOverviewStage;
+    int friesLineTutorialStage;
+    int friesLinePendingStage = -1;
+    bool friesLinePlacementPending;
+    PantryStation friesLinePotatoPantry;
+    CuttingStation friesLineCutter;
+    FryerStation friesLineFryer;
+    AssemblyStation friesLineAssembler;
+    PantryStation friesLineContainerPantry;
+    HeatLampStation friesLinePickup;
+    readonly HashSet<GameObject> friesLineInitialStationObjects = new HashSet<GameObject>();
+    bool IsFriesLineTutorial => milestoneOneLessonActive && stepIndex == MilestoneOneFlowDemoStep;
     int businessTutorialFlowConnectionCount;
     ProductionFlowPlan businessTutorialFlow;
     bool businessOverviewStarted;
@@ -1186,20 +1203,20 @@ public class OnboardingTutorial : MonoBehaviour
         new Step("Expand the menu",
             "Let's look at your <b>burger flow</b> before building the new lines.",
             "Show me", Highlight.None, pauseSim: true),
-        new Step("Build a flow",
-            "Follow the burger flow on the kitchen floor.",
-            "Next", Highlight.None, pauseSim: true, openWorkers: true, requireProductionFlowOverview: true),
+        new Step("Build a fries line",
+            "Place a Pantry, then click the item previews to build and connect a complete fries line.",
+            "Finish Line", Highlight.None, pauseSim: true),
         new Step("Review fries and shakes",
             "Open <b>Recipes</b> to see the ingredients and stations for fries and shakes.",
             "Next", Highlight.None, pauseSim: true, requireRecipeScreen: true),
-        new Step("Set up a workstation",
-            "Buy a Pantry and practice choosing what it supplies.",
-            "Next", Highlight.None, pauseSim: true, requireBuildOverview: true),
+        new Step("Review the fries line",
+            "Trace the two ingredient paths into the fryer and assembly station, then follow the finished fries to Pickup.",
+            "Next", Highlight.None, pauseSim: true),
         new Step("Check your objectives",
             "Open <b>Objectives</b>. Complete the listed tasks in one shift to unlock the next milestone.",
             "Finish", Highlight.None, pauseSim: true, requireObjectivesScreen: true),
         new Step("Plan your supply",
-            "Open <b>Kitchen → Supply</b> to see your ingredient stock.",
+            "Set the shared supplier rate on the Plan card. It is allocated automatically across the ingredients your recipes need.",
             "Next", Highlight.None, pauseSim: true),
         new Step("Hire a worker",
             "In <b>Workers</b>, click <b>Hire Worker</b>. If you already have a worker to use, click <b>Next</b>.",
@@ -1213,14 +1230,14 @@ public class OnboardingTutorial : MonoBehaviour
         new Step("Look for a bottleneck",
             "The <b>Customer Orders</b> board shows who's waiting and what they ordered. To see why work might be waiting, open <b>Kitchen → Workers</b> and click a production station.",
             "Finish Practice", Highlight.None),
-        new Step("Order a delivery",
-            "Before opening, use <b>Kitchen → Supply</b> to order one pack of an ingredient you need.",
+        new Step("Run the supplier plan",
+            "During the shift, the supplier replenishes ingredients at your planned rate. Check the stock forecast before opening.",
             "Finish", Highlight.None),
         new Step("Pick a line to improve",
             "Set up your existing flows for the new menu. Then compare <b>Predicted / Min</b> with <b>Demand / Min</b> and pick a line to improve.",
             "Record Baseline", Highlight.None, pauseSim: true),
         new Step("Make one change",
-            "Move a worker between flows, shorten a route, or adjust and apply your supply rates.",
+            "Move a worker between flows or shorten a route. The supplier rate is allocated automatically from the recipe forecast.",
             "Compare Forecasts", Highlight.None, pauseSim: true),
         new Step("Look for a trade-off",
             "Which items gain or lose output? The output forecast assumes enough stock. Check projected shortages too.",
@@ -1241,16 +1258,16 @@ public class OnboardingTutorial : MonoBehaviour
         "That line's slowing down around noon. Help me see where things are getting stuck.",
         "Before we switch to the new menu, let's send in a practice crowd for Hamburgers, Fries, and Shakes. Your shift starts when you're ready to open.",
         "I stocked potatoes, fry containers, milk, and cups. Let's add fries and shakes.",
-        "A flow tells workers where to pick up ingredients and where to deliver them.",
+        "Let's get fries moving. Place the first Pantry, then use the previews to build the rest of the line.",
         "The recipe diagrams show what goes into each item and where it gets made.",
-        "Let's use an extra Pantry to practice buying, setting an ingredient, and deleting a station.",
+        "Good. Follow both ingredient paths through the process and see where the fries end up.",
         "Check the tasks before you open, then set up the kitchen to serve the items on the plan.",
         "I've been keeping the kitchen stocked. From now on, you're in charge of the restaurant's inventory.",
         "Your flow is saved. Let's get someone to run it.",
         "Give a worker this flow so they know which stations to run.",
         "Watch what comes in at the register and what makes it to Pickup. Are we keeping up?",
         "Analytics shows where we're falling behind. The orders board shows who's waiting, and the station tells us where to look for the cause.",
-        "Let's place an order and see how it gets from the supplier to the kitchen.",
+        "The supplier will keep ingredients coming while we run the shift. Let's see whether the plan keeps the kitchen stocked.",
         "We've unlocked Super Burgers, Cheese Bacon Fries, and Whipped Cream Sprinkle Shakes. Which line needs the most help?",
         "Moving a worker to burgers might help burgers and leave fries short. Pick one change and see what it costs the other lines.",
         "Did your change help the whole kitchen? Let's see whether the forecast holds up once we open.",
@@ -1973,6 +1990,11 @@ public class OnboardingTutorial : MonoBehaviour
         }
         else
             WorkerAssignmentLinkVisuals.ClearTutorialFlowProgress();
+        if (IsFriesLineTutorial)
+        {
+            BeginFriesLineTutorial();
+            SetFriesLineTutorialInstruction();
+        }
         if (step.requireCustomerJourney)
             customerJourneyMessageHoldUntil = 0f;
         if (coreStationChecklistText != null)
@@ -3001,6 +3023,21 @@ public class OnboardingTutorial : MonoBehaviour
 
     string LockedLabel(Step step)
     {
+        if (IsFriesLineTutorial)
+        {
+            if (friesLinePlacementPending) return "Place Station";
+            return friesLineTutorialStage switch
+            {
+                0 => "Place a Pantry",
+                1 => "Set Potatoes",
+                2 => "Click Potatoes Preview",
+                3 => "Click Potato Slices Preview",
+                4 => "Click Cooked Slices Preview",
+                5 => "Click Fry Container Preview",
+                6 => "Click Fries Preview",
+                _ => step.nextLabel
+            };
+        }
         if (IsOptimizationLesson)
         {
             if (stepIndex == OptimizationBaselineStep) return "Prepare Your Menu";
@@ -3010,7 +3047,7 @@ public class OnboardingTutorial : MonoBehaviour
                     ? "Open Live Analytics" : "Waiting for Live Data";
         }
         if (IsMilestoneTwoLesson && stepIndex == MilestoneTwoStationStep) return "Inspect Station";
-        if (IsSupplyLesson) return "Open Supply";
+        if (IsSupplyLesson) return "Set Supplier Rate";
         if (IsBaselinePracticeStep(step))
         {
             if (!tutorialShiftStarted) return "Start Shift";
@@ -3133,6 +3170,7 @@ public class OnboardingTutorial : MonoBehaviour
     {
         if (stepIndex < 0 || stepIndex >= Steps.Length) return true;
         var step = Steps[stepIndex];
+        if (IsFriesLineTutorial && friesLineTutorialStage < 7) return false;
         if (IsOptimizationLesson && !OptimizationRequirementMet()) return false;
         if (IsMilestoneTwoLesson && !MilestoneTwoRequirementMet()) return false;
         if (step.requireGlossaryTermClick && !glossaryTermClicked) return false;
@@ -4547,6 +4585,408 @@ public class OnboardingTutorial : MonoBehaviour
         SetTutorialBodyText("The full route is now visible. Drag between stations to create or extend a flow. Click a flow line to remove that connection. Click <b>Next</b> to continue.");
     }
 
+    void BeginFriesLineTutorial()
+    {
+        friesLineTutorialStage = 0;
+        friesLinePendingStage = -1;
+        friesLinePlacementPending = false;
+        friesLinePotatoPantry = null;
+        friesLineCutter = null;
+        friesLineFryer = null;
+        friesLineAssembler = null;
+        friesLineContainerPantry = null;
+        friesLinePickup = null;
+        friesLineInitialStationObjects.Clear();
+
+        foreach (StationNode station in FindObjectsByType<StationNode>(
+                     FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+        {
+            if (station == null) continue;
+            friesLineInitialStationObjects.Add(station.gameObject);
+            PlacedBuildItem placed = station.GetComponentInParent<PlacedBuildItem>();
+            if (placed != null) friesLineInitialStationObjects.Add(placed.gameObject);
+        }
+        RestoreFriesLineTutorialProgress(ProductionManager.Instance?.orderConfig);
+
+        MainHudTabs tabs = FindFirstObjectByType<MainHudTabs>(FindObjectsInactive.Include);
+        if (friesLineTutorialStage == 0)
+        {
+            tabs?.OpenBuildPage();
+            InventoryUI inventoryUi = FindFirstObjectByType<InventoryUI>(FindObjectsInactive.Include);
+            inventoryUi?.OpenBuildPage();
+        }
+        else
+        {
+            tabs?.OpenStaffPage();
+            ManagementScreenController management = FindFirstObjectByType<ManagementScreenController>(
+                FindObjectsInactive.Include);
+            management?.SetUnifiedPrimaryPage(true);
+            management?.OpenWorkersTab();
+        }
+    }
+
+    void RestoreFriesLineTutorialProgress(CustomerOrderConfig config)
+    {
+        if (config == null) return;
+        friesLinePotatoPantry = FindPlacedFriesLineStation<PantryStation>(
+            pantry => pantry.CanDispense(config.friesIngredient), null);
+        if (friesLinePotatoPantry == null)
+            friesLinePotatoPantry = FindPlacedFriesLineStation<PantryStation>(
+                pantry => pantry.selectedItem == null, null);
+        if (friesLinePotatoPantry == null) return;
+        friesLineTutorialStage = 1;
+        if (!friesLinePotatoPantry.CanDispense(config.friesIngredient)) return;
+
+        friesLineTutorialStage = 2;
+        friesLineCutter = FindPlacedFriesLineStation<CuttingStation>(
+            cutter => cutter.GetSelectedRecipe()?.output == config.slicedPotatoIngredient,
+            friesLinePotatoPantry.gameObject);
+        if (friesLineCutter == null) return;
+
+        friesLineTutorialStage = 3;
+        friesLineFryer = FindPlacedFriesLineStation<FryerStation>(
+            fryer => fryer.GetSelectedOutput() == config.cookedPotatoIngredient,
+            friesLineCutter.gameObject);
+        if (friesLineFryer == null) return;
+
+        friesLineTutorialStage = 4;
+        friesLineAssembler = FindPlacedFriesLineStation<AssemblyStation>(
+            assembly => assembly.GetSelectedRecipe()?.output == config.friesItem,
+            friesLineFryer.gameObject);
+        if (friesLineAssembler == null) return;
+
+        friesLineTutorialStage = 5;
+        friesLineContainerPantry = FindPlacedFriesLineStation<PantryStation>(
+            pantry => pantry.CanDispense(config.fryContainerIngredient),
+            friesLineAssembler.gameObject, reverse: true);
+        if (friesLineContainerPantry == null) return;
+
+        friesLineTutorialStage = 6;
+        friesLinePickup = FindPlacedFriesLineStation<HeatLampStation>(
+            _ => true, friesLineAssembler.gameObject);
+        if (friesLinePickup != null) friesLineTutorialStage = 7;
+    }
+
+    static T FindPlacedFriesLineStation<T>(System.Predicate<T> matches, GameObject anchor,
+        bool reverse = false) where T : Component
+    {
+        foreach (T candidate in FindObjectsByType<T>(FindObjectsInactive.Exclude,
+                     FindObjectsSortMode.None))
+        {
+            if (candidate == null || candidate.GetComponentInParent<PlacedBuildItem>() == null
+                || (matches != null && !matches(candidate))) continue;
+            if (anchor != null && !(reverse
+                    ? HasFriesLineConnection(candidate.gameObject, anchor)
+                    : HasFriesLineConnection(anchor, candidate.gameObject))) continue;
+            return candidate;
+        }
+        return null;
+    }
+
+    void RefreshFriesLineTutorialProgress()
+    {
+        if (!IsFriesLineTutorial) return;
+        CustomerOrderConfig config = ProductionManager.Instance?.orderConfig;
+        if (config == null) return;
+
+        if (friesLineTutorialStage == 0)
+        {
+            BuildPlacer pantryPlacement = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
+            if (pantryPlacement != null && pantryPlacement.IsPlacing)
+            {
+                if (!friesLinePlacementPending)
+                {
+                    friesLinePlacementPending = true;
+                    friesLinePendingStage = 0;
+                    SetFriesLineTutorialInstruction();
+                }
+                return;
+            }
+            if (friesLinePlacementPending && friesLinePendingStage == 0)
+            {
+                friesLinePotatoPantry = FindNewFriesLineStation<PantryStation>(_ => true);
+                friesLinePlacementPending = false;
+                friesLinePendingStage = -1;
+                if (friesLinePotatoPantry == null)
+                {
+                    SetFriesLineTutorialInstruction();
+                    return;
+                }
+                AdvanceToConfigureFriesPantry();
+                return;
+            }
+            friesLinePotatoPantry = FindNewFriesLineStation<PantryStation>(
+                _ => true);
+            if (friesLinePotatoPantry != null)
+                AdvanceToConfigureFriesPantry();
+            return;
+        }
+
+        if (friesLineTutorialStage == 1)
+        {
+            if (friesLinePotatoPantry != null
+                && friesLinePotatoPantry.CanDispense(config.friesIngredient))
+            {
+                friesLineTutorialStage = 2;
+                SetFriesLineTutorialInstruction();
+            }
+            return;
+        }
+
+        if (friesLineTutorialStage < 2 || friesLineTutorialStage > 6) return;
+        BuildPlacer placer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
+        if (placer != null && placer.IsPlacing)
+        {
+            if (!friesLinePlacementPending)
+            {
+                friesLinePlacementPending = true;
+                friesLinePendingStage = friesLineTutorialStage;
+                SetFriesLineTutorialInstruction();
+            }
+            return;
+        }
+
+        if (!friesLinePlacementPending) return;
+        bool placedAsExpected = ResolveFriesLinePlacement(friesLinePendingStage, config);
+        friesLinePlacementPending = false;
+        friesLinePendingStage = -1;
+        if (placedAsExpected)
+        {
+            friesLineTutorialStage++;
+            SetFriesLineTutorialInstruction();
+        }
+        else
+            SetFriesLineTutorialInstruction();
+    }
+
+    void AdvanceToConfigureFriesPantry()
+    {
+        friesLineTutorialStage = 1;
+        FindFirstObjectByType<MainHudTabs>(FindObjectsInactive.Include)?.OpenStaffPage();
+        ManagementScreenController management = FindFirstObjectByType<ManagementScreenController>(
+            FindObjectsInactive.Include);
+        management?.SetUnifiedPrimaryPage(true);
+        management?.OpenWorkersTab();
+        SetFriesLineTutorialInstruction();
+    }
+
+    bool ResolveFriesLinePlacement(int stage, CustomerOrderConfig config)
+    {
+        switch (stage)
+        {
+            case 2:
+                friesLineCutter = FindNewFriesLineStation<CuttingStation>(
+                    cutter => cutter.GetSelectedRecipe()?.output == config.slicedPotatoIngredient);
+                if (friesLinePotatoPantry == null || friesLineCutter == null || !HasFriesLineConnection(
+                        friesLinePotatoPantry.gameObject, friesLineCutter.gameObject))
+                {
+                    friesLineCutter = null;
+                    return false;
+                }
+                RememberFriesLineStation(friesLineCutter);
+                return true;
+            case 3:
+                friesLineFryer = FindNewFriesLineStation<FryerStation>(
+                    fryer => fryer.GetSelectedOutput() == config.cookedPotatoIngredient);
+                if (friesLineCutter == null || friesLineFryer == null || !HasFriesLineConnection(
+                        friesLineCutter.gameObject, friesLineFryer.gameObject))
+                {
+                    friesLineFryer = null;
+                    return false;
+                }
+                RememberFriesLineStation(friesLineFryer);
+                return true;
+            case 4:
+                friesLineAssembler = FindNewFriesLineStation<AssemblyStation>(
+                    assembly => assembly.GetSelectedRecipe()?.output == config.friesItem);
+                if (friesLineFryer == null || friesLineAssembler == null || !HasFriesLineConnection(
+                        friesLineFryer.gameObject, friesLineAssembler.gameObject))
+                {
+                    friesLineAssembler = null;
+                    return false;
+                }
+                RememberFriesLineStation(friesLineAssembler);
+                return true;
+            case 5:
+                friesLineContainerPantry = FindNewFriesLineStation<PantryStation>(
+                    pantry => pantry.CanDispense(config.fryContainerIngredient));
+                if (friesLineAssembler == null || friesLineContainerPantry == null || !HasFriesLineConnection(
+                        friesLineContainerPantry.gameObject, friesLineAssembler.gameObject))
+                {
+                    friesLineContainerPantry = null;
+                    return false;
+                }
+                RememberFriesLineStation(friesLineContainerPantry);
+                return true;
+            case 6:
+                friesLinePickup = FindNewFriesLineStation<HeatLampStation>(_ => true);
+                if (friesLineAssembler == null || friesLinePickup == null || !HasFriesLineConnection(
+                        friesLineAssembler.gameObject, friesLinePickup.gameObject))
+                {
+                    friesLinePickup = null;
+                    return false;
+                }
+                RememberFriesLineStation(friesLinePickup);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    T FindNewFriesLineStation<T>(System.Predicate<T> matches) where T : Component
+    {
+        foreach (T candidate in FindObjectsByType<T>(FindObjectsInactive.Exclude,
+                     FindObjectsSortMode.None))
+        {
+            if (candidate == null || (matches != null && !matches(candidate))) continue;
+            PlacedBuildItem placed = candidate.GetComponentInParent<PlacedBuildItem>();
+            if (placed == null || friesLineInitialStationObjects.Contains(candidate.gameObject)
+                || friesLineInitialStationObjects.Contains(placed.gameObject)) continue;
+            return candidate;
+        }
+        return null;
+    }
+
+    void RememberFriesLineStation(Component station)
+    {
+        if (station == null) return;
+        friesLineInitialStationObjects.Add(station.gameObject);
+        PlacedBuildItem placed = station.GetComponentInParent<PlacedBuildItem>();
+        if (placed != null) friesLineInitialStationObjects.Add(placed.gameObject);
+    }
+
+    static bool HasFriesLineConnection(GameObject from, GameObject to)
+    {
+        if (from == null || to == null) return false;
+        GameObject fromRoot = from.GetComponentInParent<PlacedBuildItem>()?.gameObject;
+        GameObject toRoot = to.GetComponentInParent<PlacedBuildItem>()?.gameObject;
+        ProductionManager production = ProductionManager.Instance;
+        if (production?.productionFlows == null) return false;
+        foreach (ProductionFlowPlan flow in production.productionFlows)
+        {
+            if (flow == null) continue;
+            flow.EnsureLegacyConnections();
+            if (flow.connections == null) continue;
+            foreach (ProductionFlowConnection edge in flow.connections)
+                if (edge != null
+                    && (edge.from == from || fromRoot != null && edge.from == fromRoot)
+                    && (edge.to == to || toRoot != null && edge.to == toRoot))
+                    return true;
+        }
+        return false;
+    }
+
+    void SetFriesLineTutorialInstruction()
+    {
+        string text;
+        if (friesLinePlacementPending)
+        {
+            text = friesLinePendingStage == 6
+                ? "Place the Pickup Station on an open counter slot."
+                : "Place the recommended station on a clear floor tile. It will join the fries flow automatically.";
+        }
+        else
+        {
+            text = friesLineTutorialStage switch
+            {
+                0 => "Place a <b>Pantry</b>. This will supply potatoes to the fries line.",
+                1 => "Click the Pantry, choose <b>Potatoes</b>, then use its potato preview to start the line.",
+                2 => "Click the Pantry's <b>Potatoes</b> preview to place the Cutting Station.",
+                3 => "Click the Cutting Station's <b>Potato Slices</b> preview to place the Fryer.",
+                4 => "Click the Fryer's <b>Cooked Potato Slices</b> preview to place the Fries Assembly Station.",
+                5 => "Click the Assembly Station's <b>Fry Container</b> input preview to place its Pantry.",
+                6 => "Click the Assembly Station's <b>Fries</b> output preview to place Pickup.",
+                _ => "The potatoes and fry containers now flow through production to Pickup. Click <b>Finish Line</b>."
+            };
+        }
+        SetTutorialBodyText(text);
+        RefreshAdvanceGate();
+        UpdateContextualCallout();
+    }
+
+    void RefreshFriesLineTutorialHighlight()
+    {
+        if (friesLinePlacementPending)
+        {
+            BuildStationActionBar actionBar = FindFirstObjectByType<BuildStationActionBar>(
+                FindObjectsInactive.Include);
+            FocusTutorialControl(actionBar != null ? actionBar.PlacementInstructionTarget : null);
+            return;
+        }
+
+        if (friesLineTutorialStage == 0)
+        {
+            InventoryUI inventoryUi = FindFirstObjectByType<InventoryUI>(FindObjectsInactive.Include);
+            if (inventoryUi == null || !inventoryUi.IsPanelOpen)
+            {
+                MainHudTabs tabs = FindFirstObjectByType<MainHudTabs>(FindObjectsInactive.Include);
+                FocusTutorialControl(tabs != null ? tabs.KitchenButton : null);
+                return;
+            }
+            InventoryItemCardUI pantryCard = FindBuildTutorialPantryCard();
+            if (pantryCard != null) FocusTutorialControl(pantryCard.buyButton);
+            else
+                FocusTutorialControl(FindFirstObjectByType<MainHudTabs>(FindObjectsInactive.Include)?.KitchenButton);
+            return;
+        }
+
+        if (friesLineTutorialStage == 1)
+        {
+            ManagementModeController manager = ManagementModeController.Instance;
+            GameObject selected = manager != null ? manager.TutorialSelectedStation : null;
+            PlacedBuildItem pantryRoot = friesLinePotatoPantry != null
+                ? friesLinePotatoPantry.GetComponentInParent<PlacedBuildItem>() : null;
+            bool pantrySelected = friesLinePotatoPantry != null
+                && (selected == friesLinePotatoPantry.gameObject
+                    || pantryRoot != null && selected == pantryRoot.gameObject);
+            if (manager == null || !pantrySelected)
+                ClearHighlight();
+            else
+            {
+                CustomerOrderConfig config = ProductionManager.Instance?.orderConfig;
+                FocusTutorialControl(manager.TutorialRecipePickerOpen
+                    ? manager.TutorialRecipeChoice(config?.friesIngredient?.itemName)
+                    : manager.TutorialOutputSelectButton);
+            }
+            return;
+        }
+
+        StationNode expectedStation = null;
+        ItemDefinition expectedItem = null;
+        bool expectedInput = false;
+        CustomerOrderConfig menu = ProductionManager.Instance?.orderConfig;
+        switch (friesLineTutorialStage)
+        {
+            case 2: expectedStation = friesLinePotatoPantry != null
+                    ? StationNode.EnsureOn(friesLinePotatoPantry.gameObject) : null;
+                expectedItem = menu?.friesIngredient; break;
+            case 3: expectedStation = friesLineCutter != null
+                    ? StationNode.EnsureOn(friesLineCutter.gameObject) : null;
+                expectedItem = menu?.slicedPotatoIngredient; break;
+            case 4: expectedStation = friesLineFryer != null
+                    ? StationNode.EnsureOn(friesLineFryer.gameObject) : null;
+                expectedItem = menu?.cookedPotatoIngredient; break;
+            case 5: expectedStation = friesLineAssembler != null
+                    ? StationNode.EnsureOn(friesLineAssembler.gameObject) : null;
+                expectedItem = menu?.fryContainerIngredient; expectedInput = true; break;
+            case 6: expectedStation = friesLineAssembler != null
+                    ? StationNode.EnsureOn(friesLineAssembler.gameObject) : null;
+                expectedItem = menu?.friesItem; break;
+        }
+
+        if (expectedStation == null || expectedItem == null) return;
+        foreach (FlowStationRecipePreviewBadge badge in FindObjectsByType<FlowStationRecipePreviewBadge>(
+                     FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+        {
+            if (badge == null || badge.station != expectedStation || badge.item != expectedItem
+                || badge.isInput != expectedInput) continue;
+            Button previewButton = badge.GetComponentInChildren<Button>(true);
+            if (previewButton != null && previewButton.gameObject.activeInHierarchy)
+                FocusTutorialControl(previewButton);
+            return;
+        }
+    }
+
     void BeginBusinessFlowWalkthrough()
     {
         ProductionManager production = ProductionManager.Instance;
@@ -4952,6 +5392,11 @@ public class OnboardingTutorial : MonoBehaviour
         if (IsFirstDayRecipeReview)
         {
             RefreshFirstDayRecipeReview();
+            return;
+        }
+        if (IsFriesLineTutorial)
+        {
+            RefreshFriesLineTutorialHighlight();
             return;
         }
 
@@ -5383,6 +5828,7 @@ public class OnboardingTutorial : MonoBehaviour
         TrackCameraTutorialInputs();
         RefreshCameraPromptStatus();
         RefreshBuildTutorialProgress();
+        RefreshFriesLineTutorialProgress();
         RefreshAdvanceGate();
         RefreshFreezerWalkthroughProgress();
         if (milestoneTwoPracticeActive) UpdateMilestoneTwoPractice();
@@ -5949,41 +6395,17 @@ public class OnboardingTutorial : MonoBehaviour
 
     void RefreshSupplyLesson()
     {
+        ShiftPlanningUI plan = ShiftPlanningUI.Instance;
+        plan?.FocusPlanningCard();
         if (IsSupplyDeliveryLesson)
         {
-            RefreshSupplyDeliveryLesson();
+            SetTutorialBodyText("During the shift, the supplier replenishes ingredients at your shared rate. The rate is split across recipe needs, and each ingredient's stock stops at 100.");
+            FocusTutorialControl(plan != null ? plan.TutorialStartShiftTarget : null);
             return;
         }
 
-        if (!IsBusinessSupplyTabActive())
-        {
-            SetTutorialBodyText("Open <b>Kitchen → Supply</b> to see what you have and what you'll need.");
-            HighlightSupplyTab();
-            return;
-        }
-
-        SupplyPlanningScreenUI supply = FindFirstObjectByType<SupplyPlanningScreenUI>();
-        switch (supplyLessonPage)
-        {
-            case 0:
-                SetTutorialBodyText("<b>Stock</b> is what you have now. <b>Need / shift</b> is the forecast. <b>Short</b> shows what may still be missing after your planned deliveries. The supplier limit at the top is shared by all ingredients.");
-                FocusTutorialControl(supply?.TutorialCapacityTarget);
-                break;
-            case 1:
-                SetTutorialBodyText("Use <b>−</b> and <b>+</b> to change how many of an ingredient arrive each minute. Try <b>Balance Rates</b> to get a starting plan that fits the supplier's limit.");
-                FocusTutorialControl(supply?.TutorialBalanceRatesTarget);
-                break;
-            case SupplyApplyPage:
-                SetTutorialBodyText("Use <b>Apply Supply Plan</b> to save any changes. The supplier restocks at those rates during the shift and stops adding an ingredient when its stock is full.");
-                FocusTutorialControl(supply?.TutorialPlaceOrderButton);
-                break;
-            default:
-                bool changesToApply = supply?.TutorialPlaceOrderButton?.interactable == true;
-                SetTutorialBodyText("Use <b>Order</b> on an ingredient to buy a pack. The button shows the amount and price. The truck can deliver it before you open."
-                    + (changesToApply ? " Apply your rate changes first." : " Click <b>Order a Delivery</b> to try it."));
-                FocusTutorialControl(changesToApply ? supply.TutorialPlaceOrderButton : supply?.TutorialOrderPackTarget);
-                break;
-        }
+        SetTutorialBodyText("Plan one shared supplier rate here. It is allocated across recipe ingredients automatically. Compare shift need with stock, then add rate if your current stock will not cover the forecast.");
+        FocusTutorialControl(plan != null ? plan.TutorialSupplierRateTarget : null);
     }
 
     void HighlightSupplyTab()
@@ -6011,49 +6433,31 @@ public class OnboardingTutorial : MonoBehaviour
 
     bool SupplyLessonRequirementMet()
     {
-        if (IsSupplyDeliveryLesson)
-            return CanFinishSupplyDelivery() || (supplyLessonShipment != null
-                && (IsBusinessOverviewOpen()
-                    || GameTimeManager.Instance?.CurrentSpeed == GameTimeManager.SpeedMode.Paused
-                    || supplyLessonDeliveryTarget != null));
-
-        return IsBusinessSupplyTabActive() && (supplyLessonPage < SupplyApplyPage
-            || FindFirstObjectByType<SupplyPlanningScreenUI>()?.TutorialPlaceOrderButton?.interactable != true);
+        KitchenInventory inventory = KitchenInventory.Instance;
+        if (!ShiftPlanningUI.IsPlanning || inventory == null) return false;
+        if (inventory.ConfiguredSupplyRatePerMinute > 0) return true;
+        Dictionary<ItemDefinition, float> needs = ShiftPlanningUI.GetForecastIngredientNeedsPerShift();
+        foreach (KeyValuePair<ItemDefinition, float> entry in needs)
+        {
+            if (entry.Key == null) continue;
+            int incoming = IngredientDeliveryService.Instance != null
+                ? IngredientDeliveryService.Instance.GetIncomingCount(entry.Key) : 0;
+            if (inventory.GetCount(entry.Key) + incoming < entry.Value) return false;
+        }
+        return true;
     }
 
     string SupplyLessonButtonLabel()
     {
-        if (!IsSupplyDeliveryLesson)
-        {
-            if (!IsBusinessSupplyTabActive()) return "Open Supply";
-            if (!SupplyLessonRequirementMet()) return "Apply Supply Plan";
-            if (supplyLessonPage == SupplyTourLastPage) return "Order a Delivery";
-            return "Next";
-        }
-        if (CanFinishSupplyDelivery()) return "Start Shift";
-        if (supplyLessonShipment == null)
-            return IsBusinessSupplyTabActive() ? "Order a Pack" : "Open Supply";
-        if (IsBusinessOverviewOpen()) return "Watch Delivery";
-        if (GameTimeManager.Instance?.CurrentSpeed == GameTimeManager.SpeedMode.Paused)
-            return "Resume Delivery";
-        if (supplyLessonDeliveryTarget != null)
-            return supplyLessonShipment.courier != null ? "Follow Driver" : "Follow Truck";
-        return "Waiting for Delivery";
+        if (IsSupplyDeliveryLesson)
+            return SupplyLessonRequirementMet() ? "Start Shift" : "Set Supplier Rate";
+        return SupplyLessonRequirementMet() ? "Next" : "Set Supplier Rate";
     }
 
     void AdvanceSupplyLesson()
     {
         if (!IsSupplyDeliveryLesson)
         {
-            if (supplyLessonPage < SupplyTourLastPage)
-            {
-                supplyLessonPage++;
-                nextControlHighlightRefresh = 0f;
-                RefreshControlHighlights();
-                RefreshAdvanceGate();
-                return;
-            }
-
             supplyLessonPlanningReviewed = true;
             prioritizeDebugMilestoneLesson = false;
             BeginMilestoneLesson(MilestoneThreeDeliveryStep);
@@ -6061,21 +6465,12 @@ public class OnboardingTutorial : MonoBehaviour
             return;
         }
 
-        if (CanFinishSupplyDelivery())
-        {
-            supplyLessonDone = true;
-            FindFirstObjectByType<MainHudTabs>(FindObjectsInactive.Include)?.CloseKitchenWorkspace();
-            EndMilestoneOneLesson();
-            GameSaveSlots.SaveActiveSlot();
-            ShiftPlanningUI.Instance?.StartShiftFromMilestoneIntro();
-        }
-        else if (IsBusinessOverviewOpen())
-            FindFirstObjectByType<MainHudTabs>(FindObjectsInactive.Include)?.CloseKitchenWorkspace();
-        else if (GameTimeManager.Instance?.CurrentSpeed == GameTimeManager.SpeedMode.Paused)
-            GameTimeManager.Instance?.SetSpeed(GameTimeManager.SpeedMode.Play);
-        else if (supplyLessonDeliveryTarget != null)
-            FollowSupplyDelivery(supplyLessonDeliveryTarget);
-        nextControlHighlightRefresh = 0f;
+        if (!SupplyLessonRequirementMet()) return;
+        supplyLessonDone = true;
+        FindFirstObjectByType<MainHudTabs>(FindObjectsInactive.Include)?.CloseKitchenWorkspace();
+        EndMilestoneOneLesson();
+        GameSaveSlots.SaveActiveSlot();
+        ShiftPlanningUI.Instance?.StartShiftFromMilestoneIntro();
     }
 
     void FollowSupplyDelivery(Transform target)

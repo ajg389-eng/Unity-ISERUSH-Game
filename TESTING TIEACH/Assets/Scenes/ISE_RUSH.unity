@@ -7697,6 +7697,10 @@ MonoBehaviour:
   employeePrefab: {fileID: 8879517237201228535, guid: f204490c17366ff458d0a8e36bc37f97, type: 3}
   spawnPoint: {fileID: 866130494}
   hireCost: 100
+  workerShiftWage: 20
+  workerHireCostIncrease: 50
+  workerWageIncreasePerAdditionalWorker: 5
+  stationOperatingCostPerShift: 20
   totalWorkersHired: 0
   productionFlows: []
   selectedFlowIndex: 0

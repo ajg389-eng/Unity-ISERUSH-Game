@@ -69,20 +69,19 @@ public class InventoryManager : MonoBehaviour
     }
 
     /// <summary>
-    /// Shop price: the first station in a family is free. Each additional copy
-    /// increases the base price by 20% of that item's base price per previously
+    /// Shop price: the first station costs its listed base price. Each additional
+    /// copy increases the price by 20% of that item's base price per previously
     /// acquired copy, rounded to the nearest $5. MK1 and MK2 share a family count.
     /// </summary>
     public int GetPurchasePrice(ItemDefinition item)
     {
         if (item == null) return 0;
         int familyCount = GetStationFamilyAcquiredCount(item);
-        if (familyCount <= 0) return 0;
 
         int basePrice = Mathf.Max(0, item.price);
         if (basePrice == 0) return 0;
 
-        int additionalCopies = Mathf.Max(0, familyCount - 1);
+        int additionalCopies = Mathf.Max(0, familyCount);
         float rawPrice = basePrice * (1f + StationPriceIncreasePerAdditionalCopy * additionalCopies);
         return Mathf.Max(0, Mathf.RoundToInt(rawPrice / StationPriceRoundingIncrement)
             * StationPriceRoundingIncrement);
@@ -99,6 +98,44 @@ public class InventoryManager : MonoBehaviour
             && !IsResearchLocked(item) && !IsAtUniquePlacementLimit(item);
     }
 
+    public bool CanBeginPlacement(ItemDefinition item)
+    {
+        if (item == null || IsShiftInProgress || OnboardingTutorial.IsStationLocked(item)
+            || IsResearchLocked(item)) return false;
+        if (GetCount(item) > 0) return true;
+        if (!CanPurchase(item)) return false;
+
+        int price = GetPurchasePrice(item);
+        if (price <= 0) return true;
+        if (money == null) money = FindFirstObjectByType<MoneyManager>();
+        return money != null && money.CanAfford(price);
+    }
+
+    /// <summary>Consumes owned stock or charges and records a new station as it is placed.</summary>
+    public bool TryConsumeForPlacement(ItemDefinition item, out bool purchasedNow)
+    {
+        purchasedNow = false;
+        if (item == null) return false;
+        if (GetCount(item) > 0) return TryConsumeOne(item);
+        if (!CanPurchase(item)) return false;
+
+        if (money == null) money = FindFirstObjectByType<MoneyManager>();
+        int price = GetPurchasePrice(item);
+        if (price > 0 && (money == null || !money.TrySpend(price))) return false;
+
+        if (!acquired.ContainsKey(item)) acquired[item] = 0;
+        acquired[item] += 1;
+        purchasedNow = true;
+        var undo = PurchaseUndoManager.Ensure();
+        if (undo != null) undo.RecordStationPurchase(item, price);
+        OnboardingTutorial.NotifyTutorialStationPurchased(item, price);
+        TutorialVoiceEvents.Raise(TutorialVoiceEventId.StationPurchased);
+        if (item.IsTieredStation && item.stationMark >= 2)
+            TutorialVoiceEvents.Raise(TutorialVoiceEventId.Mk2StationPurchased);
+        TutorialVoiceEvents.Raise(TutorialVoiceEventId.CapacityInvested);
+        return true;
+    }
+
     static bool IsShiftInProgress => GameTimeManager.Instance != null
         && GameTimeManager.Instance.IsShiftInProgress;
 
@@ -110,34 +147,7 @@ public class InventoryManager : MonoBehaviour
         return item.stationMark >= 2 && !MilestoneFeatures.Mk2StationsUnlocked;
     }
 
-    public bool PurchaseOne(ItemDefinition item)
-    {
-        if (!CanPurchase(item)) return false;
-        if (!counts.ContainsKey(item)) counts[item] = 0;
-        if (!acquired.ContainsKey(item)) acquired[item] = 0;
-
-        int price = GetPurchasePrice(item);
-        int paid = 0;
-        if (price > 0 && money != null)
-        {
-            if (!money.TrySpend(price)) return false;
-            paid = price;
-        }
-
-        counts[item] += 1;
-        acquired[item] += 1;
-        var undo = PurchaseUndoManager.Ensure();
-        if (undo != null)
-            undo.RecordStationPurchase(item, paid);
-        OnboardingTutorial.NotifyTutorialStationPurchased(item, paid);
-        TutorialVoiceEvents.Raise(TutorialVoiceEventId.StationPurchased);
-        if (item.IsTieredStation && item.stationMark >= 2)
-            TutorialVoiceEvents.Raise(TutorialVoiceEventId.Mk2StationPurchased);
-        TutorialVoiceEvents.Raise(TutorialVoiceEventId.CapacityInvested);
-        return true;
-    }
-
-    /// <summary>Called when undoing a purchase so the next buy can be free again if appropriate.</summary>
+    /// <summary>Called when undoing a placement so the next price uses the restored station count.</summary>
     public void NotifyPurchaseUndone(ItemDefinition item)
     {
         if (item == null) return;

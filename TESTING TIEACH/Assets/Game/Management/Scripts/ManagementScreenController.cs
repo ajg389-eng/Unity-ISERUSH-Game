@@ -4,7 +4,7 @@ using UnityEngine.UI;
 using TMPro;
 
 /// <summary>
-/// Controls the Workers and Supply pages in the unified Kitchen workspace.
+/// Controls the Workers page in the unified Kitchen workspace.
 /// Manage mode continues to handle world interactions while either page is open.
 /// </summary>
 public class ManagementScreenController : MonoBehaviour
@@ -306,67 +306,31 @@ public class ManagementScreenController : MonoBehaviour
     {
         if (managementPanel == null || tabPanels == null) return;
         int staffIndex = System.Array.FindIndex(tabPanels, p => p != null && p.GetComponentInChildren<WorkersUI>(true) != null);
-        int foodIndex = System.Array.FindIndex(tabPanels, p => p != null
-            && (p.GetComponentInChildren<SupplyPlanningScreenUI>(true) != null
-                || p.GetComponentInChildren<IngredientsOrderUI>(true) != null));
-        if (staffIndex < 0 || foodIndex < 0 || tabButtons == null || foodIndex >= tabButtons.Length) return;
+        if (staffIndex < 0 || tabButtons == null || staffIndex >= tabButtons.Length) return;
 
         Button workers = tabButtons[staffIndex];
-        Button supplies = tabButtons[foodIndex];
-        GameObject legacyFoodPanel = tabPanels[foodIndex];
-        SupplyPlanningScreenUI supplyPlan = legacyFoodPanel.GetComponentInChildren<SupplyPlanningScreenUI>(true);
-        GameObject supplyPanel = supplyPlan != null ? supplyPlan.gameObject : null;
-        if (supplyPanel == null)
+        if (workers == null) return;
+        workers.gameObject.name = "Tab_Workers";
+        SetTabLabel(workers, "Workers");
+
+        Transform tabBar = workers.transform.parent;
+        var legacyMenu = tabBar != null ? tabBar.Find("Tab_Menu") : null;
+        if (legacyMenu != null) legacyMenu.gameObject.SetActive(false);
+
+        // Supply planning now lives on the Plan card. Keep the old components
+        // and scene objects for save compatibility, but remove their navigation
+        // entry and page from the active Business workspace.
+        for (int i = 0; i < tabPanels.Length; i++)
         {
-            Transform parent = legacyFoodPanel.transform.parent;
-            if (parent == null) return;
-            Transform existingPanel = parent.Find("SupplyPlanningPanel");
-            if (existingPanel != null)
-                supplyPanel = existingPanel.gameObject;
-            else
-            {
-                supplyPanel = new GameObject("SupplyPlanningPanel", typeof(RectTransform));
-                supplyPanel.transform.SetParent(parent, false);
-                RectTransform sourceRect = legacyFoodPanel.transform as RectTransform;
-                RectTransform destinationRect = supplyPanel.transform as RectTransform;
-                if (sourceRect != null && destinationRect != null)
-                {
-                    destinationRect.anchorMin = sourceRect.anchorMin;
-                    destinationRect.anchorMax = sourceRect.anchorMax;
-                    destinationRect.pivot = sourceRect.pivot;
-                    destinationRect.anchoredPosition = sourceRect.anchoredPosition;
-                    destinationRect.sizeDelta = sourceRect.sizeDelta;
-                    destinationRect.offsetMin = sourceRect.offsetMin;
-                    destinationRect.offsetMax = sourceRect.offsetMax;
-                    destinationRect.localScale = sourceRect.localScale;
-                    destinationRect.localRotation = sourceRect.localRotation;
-                }
-                supplyPanel.transform.SetSiblingIndex(legacyFoodPanel.transform.GetSiblingIndex());
-            }
-            supplyPlan = SupplyPlanningScreenUI.EnsureOn(supplyPanel);
-            legacyFoodPanel.SetActive(false);
+            if (i == staffIndex) continue;
+            if (i < tabButtons.Length && tabButtons[i] != null)
+                tabButtons[i].gameObject.SetActive(false);
+            if (tabPanels[i] != null)
+                tabPanels[i].SetActive(false);
         }
 
-        workers.gameObject.name = "Tab_Workers";
-        supplies.gameObject.name = "Tab_Supplies";
-        SetTabLabel(workers, "Workers");
-        SetTabLabel(supplies, "Supply");
-
-        Transform tabBar = supplies.transform.parent;
-        var legacyMenu = tabBar != null ? tabBar.Find("Tab_Menu") : null;
-        if (legacyMenu != null)
-            legacyMenu.gameObject.SetActive(false);
-
-        var buttons = new Button[] { workers, supplies };
-        var panels = new GameObject[] { tabPanels[staffIndex], supplyPanel };
-        tabButtons = buttons;
-        tabPanels = panels;
-
-        var foodUi = legacyFoodPanel.GetComponentInChildren<IngredientsOrderUI>(true);
-        if (foodUi != null)
-            foodUi.ConfigureBusinessSection(false);
-        if (supplyPlan != null)
-            supplyPlan.RefreshScreen();
+        tabButtons = new[] { workers };
+        tabPanels = new[] { tabPanels[staffIndex] };
     }
 
     static void ConfigureBusinessTabWidths(Transform tabBar, Button workers, Button supplies)
@@ -680,19 +644,8 @@ public class ManagementScreenController : MonoBehaviour
 
     public void OpenIngredientsTab()
     {
-        if (!MilestoneFeatures.SupplyPlanningUnlocked) return;
-        if (!isOpen)
-            Open();
-        if (tabPanels == null) return;
-        for (int i = 0; i < tabPanels.Length; i++)
-        {
-            if (tabPanels[i] != null && (tabPanels[i].GetComponentInChildren<SupplyPlanningScreenUI>(true) != null
-                || tabPanels[i].GetComponentInChildren<IngredientsOrderUI>(true) != null))
-            {
-                SelectTab(i);
-                return;
-            }
-        }
+        // Compatibility alias for callers that still request the retired tab.
+        OpenWorkersTab();
     }
 
     public void CycleBusinessTab(int direction)

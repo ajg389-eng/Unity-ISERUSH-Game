@@ -235,6 +235,10 @@ public partial class ProductionManager : MonoBehaviour
     public GameObject employeePrefab;
     public Transform spawnPoint;
     public int hireCost = 100;
+    [Min(0)] public int workerShiftWage = 20;
+    [Min(0)] public int workerHireCostIncrease = 50;
+    [Min(0)] public int workerWageIncreasePerAdditionalWorker = 5;
+    [Min(0)] public int stationOperatingCostPerShift = 20;
     [HideInInspector] public int totalWorkersHired;
 
     [Header("Player-designed production flows")]
@@ -324,6 +328,7 @@ public partial class ProductionManager : MonoBehaviour
     FryerStation[] cachedFryerStations = System.Array.Empty<FryerStation>();
     DrinkStation[] cachedDrinkStations = System.Array.Empty<DrinkStation>();
     ShakeStation[] cachedShakeStations = System.Array.Empty<ShakeStation>();
+    int cachedStationNodeCount;
     bool stationCacheInitialized;
     bool stationCacheDirty = true;
 
@@ -1854,19 +1859,51 @@ public partial class ProductionManager : MonoBehaviour
         return emp;
     }
 
-    /// <summary>First worker is free; each later hire costs 20% more of the base hire cost.</summary>
+    /// <summary>The first worker is free. Each later hire costs more than the previous one.</summary>
     public int GetHireCost()
     {
         int previousHires = Mathf.Max(totalWorkersHired, HiredWorkerCount);
         if (previousHires <= 0) return 0;
-
-        int baseCost = Mathf.Max(0, hireCost);
-        if (baseCost == 0) return 0;
-
-        int increase = Mathf.Max(5, Mathf.RoundToInt(baseCost * 0.2f / 5f) * 5);
-        long nextCost = baseCost + (long)(previousHires - 1) * increase;
-        return nextCost >= int.MaxValue ? int.MaxValue : (int)nextCost;
+        int paidHires = previousHires - 1;
+        return Mathf.Max(0, hireCost + paidHires * Mathf.Max(0, workerHireCostIncrease));
     }
+
+    public int GetShiftPayrollCost()
+    {
+        int count = HiredWorkerCount;
+        int baseWage = Mathf.Max(0, workerShiftWage);
+        int wageIncrease = Mathf.Max(0, workerWageIncreasePerAdditionalWorker);
+        return count * baseWage + (count * (count - 1) / 2) * wageIncrease;
+    }
+
+    public int GetShiftFacilityCost()
+    {
+        int unitCost = Mathf.Max(0, stationOperatingCostPerShift);
+        if (unitCost == 0) return 0;
+
+        EnsureStationCache();
+        return cachedStationNodeCount * unitCost;
+    }
+
+    public int GetShiftOperatingCost() => GetShiftPayrollCost() + GetShiftFacilityCost();
+
+    /// <summary>Collects this shift's wages and station operating costs, capped at available cash.</summary>
+    public int ApplyShiftOperatingCosts()
+    {
+        int costsDue = GetShiftOperatingCost();
+        if (costsDue <= 0) return 0;
+        if (moneyManager == null)
+            moneyManager = FindObjectOfType<MoneyManager>();
+        if (moneyManager == null) return 0;
+
+        int amountPaid = Mathf.Min(costsDue, Mathf.Max(0, moneyManager.CurrentMoney));
+        if (amountPaid > 0)
+            moneyManager.TrySpend(amountPaid);
+        return amountPaid;
+    }
+
+    // Kept for older callers and save integrations.
+    public int ApplyShiftPayroll() => ApplyShiftOperatingCosts();
 
     void RecordWorkerHire()
     {
@@ -2254,6 +2291,9 @@ public partial class ProductionManager : MonoBehaviour
 
     void RefreshStationCache()
     {
+        StationNode[] stationNodes = FindObjectsByType<StationNode>(
+            FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+        cachedStationNodeCount = stationNodes != null ? stationNodes.Length : 0;
         cachedHeatLamps = FindObjectsByType<HeatLampStation>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
         cachedAssemblyStations = FindObjectsByType<AssemblyStation>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
         cachedFreezerStations = FindObjectsByType<FreezerStation>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);

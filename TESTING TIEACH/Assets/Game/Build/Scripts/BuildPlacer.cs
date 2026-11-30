@@ -19,8 +19,11 @@ public class BuildPlacer : MonoBehaviour
     public TextMeshProUGUI placementHintText; // "LMB place | ESC cancel"
 
     private ItemDefinition placingItem;
+    private bool pendingPurchaseForPlacement;
     ItemDefinition recommendedRecipeOutput;
     ItemDefinition recommendedSupplyItem;
+    GameObject recommendedFlowAnchorStation;
+    bool recommendedStationFeedsAnchor;
     private GameObject ghost;
     /// <summary>0, 1, 2, 3 = 0�, 90�, 180�, 270� around Y. Used while placing.</summary>
     private int placementRotation;
@@ -30,6 +33,18 @@ public class BuildPlacer : MonoBehaviour
     private Renderer[] previewVisibilityRenderers;
     private bool[] previewVisibilityOriginalStates;
     private bool previewRenderersHidden;
+    sealed class PlacementPreviewTintState
+    {
+        public Renderer[] renderers;
+        public MaterialPropertyBlock[] originalPropertyBlocks;
+        public bool tintApplied;
+    }
+    readonly Dictionary<GameObject, PlacementPreviewTintState> placementPreviewTintStates =
+        new Dictionary<GameObject, PlacementPreviewTintState>();
+    private static readonly int PreviewColorId = Shader.PropertyToID("_Color");
+    private static readonly int PreviewBaseColorId = Shader.PropertyToID("_BaseColor");
+    private static readonly int PreviewTintColorId = Shader.PropertyToID("_TintColor");
+    private static readonly int PreviewTintId = Shader.PropertyToID("_Tint");
     private BuildFootprint dragFootprint;
     private StationSelectionHighlight dragSelectionHighlight;
     private int dragOrigX, dragOrigY;
@@ -53,6 +68,9 @@ public class BuildPlacer : MonoBehaviour
     readonly List<GroupMoveMember> groupMoveMembers = new List<GroupMoveMember>();
     BuildStationActionBar actionBar;
     PostTutorialStationActionMenu postTutorialActionMenu;
+    Canvas placementCostCanvas;
+    RectTransform placementCostLabelRect;
+    TextMeshProUGUI placementCostLabel;
     // Retained only for the legacy private drag helper. Selection no longer calls it.
     const float EditDoubleClickSeconds = 0.75f;
     float lastEditClickTime = -999f;
@@ -204,9 +222,9 @@ public class BuildPlacer : MonoBehaviour
             return;
         }
 
-        // Inventory can change through undo/debug actions while a placement ghost is
-        // active. Never leave a zero-stock placement mode running.
-        if (IsPlacing && inventory.GetCount(placingItem) <= 0)
+        // A placement may be waiting to purchase its station on a valid tile.
+        // Cancel only if neither owned stock nor a pending placement purchase exists.
+        if (IsPlacing && inventory.GetCount(placingItem) <= 0 && !pendingPurchaseForPlacement)
         {
             CancelPlacement();
             return;
@@ -223,8 +241,8 @@ public class BuildPlacer : MonoBehaviour
                 CancelDrag();
             else
                 CancelPlacement();
-            // Cancellation keeps purchased stock. Rebuild the visible actions
-            // so both card layouts offer PLACE rather than a stale capacity label.
+            // Cancellation keeps any previously owned stock and never charges
+            // a pending station purchase. Refresh the visible placement prices.
             var inventoryUI = FindFirstObjectByType<InventoryUI>(FindObjectsInactive.Include);
             if (inventoryUI != null) inventoryUI.RefreshAll();
             PauseMenuUI.MarkEscapeHandled();
@@ -316,7 +334,7 @@ public class BuildPlacer : MonoBehaviour
                 return;
             }
 
-            if (TryGetHoveredCell(out int dx, out int dy))
+            if (TryGetHoveredCell(out int dx, out int dy, out bool dragPlacementValid))
             {
                 GetEffectiveDragSize(out int sx, out int sy);
                 ClampPlacementOrigin(ref dx, ref dy, sx, sy);
@@ -324,11 +342,18 @@ public class BuildPlacer : MonoBehaviour
                 Vector3 pos = grid.GetFootprintCenter(dx, dy, sx, sy);
                 pos.y = GetYOnFloor(draggingObject, grid.Origin.y);
                 draggingObject.transform.position = pos;
+                SetPlacementPreviewValidity(draggingObject, dragPlacementValid);
                 if (Input.GetMouseButtonDown(0))
-                    TryPlaceDraggedAt(dx, dy);
+                {
+                    if (dragPlacementValid) TryPlaceDraggedAt(dx, dy);
+                    else Sfx.Play(SfxId.BuildPlaceFail);
+                }
             }
             else
+            {
+                SetPlacementPreviewValidity(draggingObject, true);
                 SetPreviewVisible(draggingObject, false);
+            }
             return;
         }
 
@@ -407,7 +432,7 @@ public class BuildPlacer : MonoBehaviour
         }
 
         // Move ghost to hovered cell (centered on footprint if multi-tile)
-        if (TryGetHoveredCell(out int x, out int y))
+        if (TryGetHoveredCell(out int x, out int y, out bool placementValid))
         {
             GetEffectivePlacementSize(out int sizeX, out int sizeY);
             ClampPlacementOrigin(ref x, ref y, sizeX, sizeY);
@@ -417,18 +442,106 @@ public class BuildPlacer : MonoBehaviour
                 Vector3 pos = grid.GetFootprintCenter(x, y, sizeX, sizeY);
                 pos.y = GetYOnFloor(ghost, grid.Origin.y);
                 ghost.transform.position = pos;
+                SetPlacementPreviewValidity(ghost, placementValid);
             }
             if (Input.GetMouseButtonDown(0))
-                TryPlaceAt(x, y);
+            {
+                if (placementValid) TryPlaceAt(x, y);
+                else Sfx.Play(SfxId.BuildPlaceFail);
+            }
         }
         else
+        {
+            SetPlacementPreviewValidity(ghost, true);
             SetPreviewVisible(ghost, false);
+        }
+    }
+
+    void LateUpdate()
+    {
+        RefreshPlacementCostCursor();
+    }
+
+    void OnDestroy()
+    {
+        if (placementCostCanvas != null)
+            Destroy(placementCostCanvas.gameObject);
+    }
+
+    void RefreshPlacementCostCursor()
+    {
+        int cost = pendingPurchaseForPlacement && inventory != null && placingItem != null
+            ? inventory.GetPurchasePrice(placingItem) : 0;
+        bool show = cost > 0 && Cursor.visible;
+        if (!show)
+        {
+            if (placementCostCanvas != null && placementCostCanvas.gameObject.activeSelf)
+                placementCostCanvas.gameObject.SetActive(false);
+            return;
+        }
+
+        EnsurePlacementCostCursor();
+        if (placementCostCanvas == null || placementCostLabel == null || placementCostLabelRect == null)
+            return;
+
+        if (!placementCostCanvas.gameObject.activeSelf)
+            placementCostCanvas.gameObject.SetActive(true);
+        placementCostLabel.text = "-$" + cost;
+
+        RectTransform canvasRect = placementCostCanvas.transform as RectTransform;
+        Vector2 screenPoint = Input.mousePosition;
+        screenPoint.x = Mathf.Min(screenPoint.x + 28f, Screen.width - 118f);
+        screenPoint.y = Mathf.Clamp(screenPoint.y - 8f, 18f, Screen.height - 18f);
+        if (canvasRect != null
+            && RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRect,
+                screenPoint, null, out Vector2 localPoint))
+            placementCostLabelRect.anchoredPosition = localPoint;
+    }
+
+    void EnsurePlacementCostCursor()
+    {
+        if (placementCostCanvas != null) return;
+
+        GameObject canvasObject = new GameObject("PlacementCostCursorCanvas",
+            typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler));
+        placementCostCanvas = canvasObject.GetComponent<Canvas>();
+        placementCostCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        placementCostCanvas.overrideSorting = true;
+        placementCostCanvas.sortingOrder = 32760;
+        CanvasScaler scaler = canvasObject.GetComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ConstantPixelSize;
+        canvasObject.SetActive(false);
+
+        GameObject labelObject = new GameObject("PlacementCost", typeof(RectTransform),
+            typeof(TextMeshProUGUI), typeof(Outline));
+        labelObject.transform.SetParent(canvasObject.transform, false);
+        placementCostLabelRect = labelObject.GetComponent<RectTransform>();
+        placementCostLabelRect.anchorMin = placementCostLabelRect.anchorMax = new Vector2(0.5f, 0.5f);
+        placementCostLabelRect.pivot = new Vector2(0f, 0.5f);
+        placementCostLabelRect.sizeDelta = new Vector2(112f, 28f);
+
+        placementCostLabel = labelObject.GetComponent<TextMeshProUGUI>();
+        placementCostLabel.text = string.Empty;
+        placementCostLabel.fontSize = 18f;
+        placementCostLabel.fontStyle = FontStyles.Bold;
+        placementCostLabel.color = new Color32(255, 72, 72, 255);
+        placementCostLabel.alignment = TextAlignmentOptions.MidlineLeft;
+        placementCostLabel.textWrappingMode = TextWrappingModes.NoWrap;
+        placementCostLabel.overflowMode = TextOverflowModes.Overflow;
+        placementCostLabel.raycastTarget = false;
+
+        Outline outline = labelObject.GetComponent<Outline>();
+        outline.effectColor = new Color32(22, 25, 31, 235);
+        outline.effectDistance = new Vector2(1f, -1f);
+        outline.useGraphicAlpha = true;
     }
 
     public void BeginPlacement(ItemDefinition item)
     {
         recommendedRecipeOutput = null;
         recommendedSupplyItem = null;
+        recommendedFlowAnchorStation = null;
+        recommendedStationFeedsAnchor = false;
         if (GameTimeManager.Instance != null && GameTimeManager.Instance.IsShiftInProgress) return;
         if (item == null || item.prefab == null) return;
         bool shakeStationLocked = item.IsTieredStation && item.stationFamily == "Shake Station"
@@ -439,7 +552,7 @@ public class BuildPlacer : MonoBehaviour
         if (OnboardingTutorial.IsStationLocked(item) || shakeStationLocked || mk2StationLocked) return;
         if (inventory == null)
             inventory = FindFirstObjectByType<InventoryManager>();
-        if (inventory == null || inventory.GetCount(item) <= 0)
+        if (inventory == null || !inventory.CanBeginPlacement(item))
         {
             if (placingItem == item)
                 CancelPlacement();
@@ -448,6 +561,7 @@ public class BuildPlacer : MonoBehaviour
         }
 
         placingItem = item;
+        pendingPurchaseForPlacement = inventory.GetCount(item) <= 0;
         placementRotation = GetInitialPlacementRotation(item);
         hasDoorPreviewWallLocation = false;
 
@@ -477,12 +591,14 @@ public class BuildPlacer : MonoBehaviour
     }
 
     public void BeginRecommendedPlacement(ItemDefinition item, ItemDefinition recipeOutput,
-        ItemDefinition supplyItem)
+        ItemDefinition supplyItem, GameObject flowAnchorStation, bool stationFeedsAnchor)
     {
         BeginPlacement(item);
         if (!IsPlacing || placingItem != item) return;
         recommendedRecipeOutput = recipeOutput;
         recommendedSupplyItem = supplyItem;
+        recommendedFlowAnchorStation = flowAnchorStation;
+        recommendedStationFeedsAnchor = stationFeedsAnchor;
     }
 
     static int GetInitialPlacementRotation(ItemDefinition item)
@@ -499,12 +615,16 @@ public class BuildPlacer : MonoBehaviour
     public void CancelPlacement()
     {
         placingItem = null;
+        pendingPurchaseForPlacement = false;
         recommendedRecipeOutput = null;
         recommendedSupplyItem = null;
+        recommendedFlowAnchorStation = null;
+        recommendedStationFeedsAnchor = false;
         hasDoorPreviewWallLocation = false;
 
         if (ghost)
         {
+            ReleasePlacementPreviewTint(ghost);
             ghost.SetActive(false);
             Destroy(ghost);
         }
@@ -537,6 +657,14 @@ public class BuildPlacer : MonoBehaviour
             instruction = rotationLocked
                 ? "LMB: Place    ESC: Cancel"
                 : "LMB: Place    R: Rotate    ESC: Cancel";
+
+        if (show && pendingPurchaseForPlacement && inventory != null && placingItem != null)
+        {
+            int placementPrice = inventory.GetPurchasePrice(placingItem);
+            instruction += placementPrice > 0
+                ? "    |    $" + placementPrice + " charged on placement"
+                : "    |    Free on placement";
+        }
 
         // The bottom action bar owns placement guidance when available, keeping
         // selection status, controls, and buttons in one connected component.
@@ -693,17 +821,17 @@ public class BuildPlacer : MonoBehaviour
         }
     }
 
-    bool TryGetHoveredCell(out int x, out int y)
+    bool TryGetHoveredCell(out int x, out int y, out bool placementValid)
     {
         x = y = 0;
+        placementValid = false;
         if (grid == null || grid.Nodes == null || !TryGetFloorAimPoint(out Vector3 aim)) return false;
         int sizeX, sizeY;
         if (IsDragging) GetEffectiveDragSize(out sizeX, out sizeY);
         else GetEffectivePlacementSize(out sizeX, out sizeY);
 
-        // A blocked tile under the cursor should have no placement preview. Previously,
-        // searching for the nearest legal origin could move the preview beside a station
-        // whose interaction highlight overlapped the intended position.
+        // Keep the ghost anchored to the cell under the cursor even when blocked.
+        // The red preview communicates invalid placement without snapping elsewhere.
         int hoveredX = Mathf.RoundToInt((aim.x - grid.Origin.x) / grid.cellSize - sizeX * 0.5f);
         int hoveredY = Mathf.RoundToInt((aim.z - grid.Origin.z) / grid.cellSize - sizeY * 0.5f);
         StationInteractionTiles candidateHighlight = IsDragging
@@ -725,17 +853,16 @@ public class BuildPlacer : MonoBehaviour
                 ? GetYOnFloor(draggingObject, grid.Origin.y)
                 : ghost != null ? GetYOnFloor(ghost, grid.Origin.y) : grid.Origin.y;
             hoveredCenter.y = previewY;
-            if (!grid.CanPlaceWithInteractionHighlight(hoveredX, hoveredY, sizeX, sizeY,
-                candidateHighlight, hoveredCenter, candidateRotation))
-                return false;
-
             x = hoveredX;
             y = hoveredY;
+            placementValid = grid.CanPlaceWithInteractionHighlight(hoveredX, hoveredY,
+                sizeX, sizeY, candidateHighlight, hoveredCenter, candidateRotation);
             return true;
         }
 
         // Preserve edge snapping when the cursor lies outside the build grid.
-        // Projecting onto the floor plane lets the cursor pass through walls.
+        // Keep the nearest cell visible even when occupied so the ghost can
+        // communicate an invalid placement instead of vanishing.
         float bestDistance = float.PositiveInfinity;
         bool found = false;
         for (int cx = 0; cx <= grid.Width - sizeX; cx++)
@@ -743,16 +870,95 @@ public class BuildPlacer : MonoBehaviour
             {
                 Vector3 center = grid.GetFootprintCenter(cx, cy, sizeX, sizeY);
                 if (ghost != null) center.y = ghost.transform.position.y;
-                if (!grid.CanPlaceWithInteractionHighlight(cx, cy, sizeX, sizeY,
-                    candidateHighlight, center, candidateRotation)) continue;
                 float distance = (new Vector2(center.x, center.z) - new Vector2(aim.x, aim.z)).sqrMagnitude;
                 if (distance >= bestDistance) continue;
                 bestDistance = distance;
                 x = cx;
                 y = cy;
+                placementValid = grid.CanPlaceWithInteractionHighlight(cx, cy, sizeX, sizeY,
+                    candidateHighlight, center, candidateRotation);
                 found = true;
             }
         return found;
+    }
+
+    void SetPlacementPreviewValidity(GameObject preview, bool valid)
+    {
+        if (preview == null) return;
+        if (!placementPreviewTintStates.TryGetValue(preview,
+            out PlacementPreviewTintState state))
+        {
+            Renderer[] renderers = preview.GetComponentsInChildren<Renderer>(true);
+            var originalBlocks = new MaterialPropertyBlock[renderers.Length];
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Renderer renderer = renderers[i];
+                if (renderer == null) continue;
+                MaterialPropertyBlock original = new MaterialPropertyBlock();
+                renderer.GetPropertyBlock(original);
+                originalBlocks[i] = original;
+            }
+            state = new PlacementPreviewTintState
+            {
+                renderers = renderers,
+                originalPropertyBlocks = originalBlocks
+            };
+            placementPreviewTintStates[preview] = state;
+        }
+
+        if (valid)
+        {
+            RestorePlacementPreviewTint(state);
+            return;
+        }
+        if (state.tintApplied) return;
+
+        var redTint = new Color(1f, 0.04f, 0.04f, 1f);
+        for (int i = 0; i < state.renderers.Length; i++)
+        {
+            Renderer renderer = state.renderers[i];
+            if (renderer == null) continue;
+            Material[] materials = renderer.sharedMaterials;
+            var block = new MaterialPropertyBlock();
+            renderer.GetPropertyBlock(block);
+            for (int materialIndex = 0; materialIndex < materials.Length; materialIndex++)
+            {
+                Material material = materials[materialIndex];
+                if (material == null) continue;
+                if (material.HasProperty(PreviewColorId)) block.SetColor(PreviewColorId, redTint);
+                if (material.HasProperty(PreviewBaseColorId)) block.SetColor(PreviewBaseColorId, redTint);
+                if (material.HasProperty(PreviewTintColorId)) block.SetColor(PreviewTintColorId, redTint);
+                if (material.HasProperty(PreviewTintId)) block.SetColor(PreviewTintId, redTint);
+            }
+            renderer.SetPropertyBlock(block);
+        }
+        state.tintApplied = true;
+    }
+
+    static void RestorePlacementPreviewTint(PlacementPreviewTintState state)
+    {
+        if (state == null || !state.tintApplied
+            || state.renderers == null || state.originalPropertyBlocks == null)
+            return;
+        int count = Mathf.Min(state.renderers.Length, state.originalPropertyBlocks.Length);
+        for (int i = 0; i < count; i++)
+        {
+            Renderer renderer = state.renderers[i];
+            if (renderer != null && state.originalPropertyBlocks[i] != null)
+                renderer.SetPropertyBlock(state.originalPropertyBlocks[i]);
+        }
+        state.tintApplied = false;
+    }
+
+    void ReleasePlacementPreviewTint(GameObject preview)
+    {
+        if (preview == null) return;
+        if (placementPreviewTintStates.TryGetValue(preview,
+            out PlacementPreviewTintState state))
+        {
+            RestorePlacementPreviewTint(state);
+            placementPreviewTintStates.Remove(preview);
+        }
     }
 
     void SetPreviewVisible(GameObject preview, bool visible)
@@ -858,7 +1064,7 @@ public class BuildPlacer : MonoBehaviour
     void TryPlaceGroundPickupStation(CounterSurface surface, int slot)
     {
         if (placingItem == null || surface == null || inventory == null) return;
-        if (inventory.GetCount(placingItem) <= 0)
+        if (inventory.GetCount(placingItem) <= 0 && !pendingPurchaseForPlacement)
         {
             CancelPlacement();
             return;
@@ -868,10 +1074,9 @@ public class BuildPlacer : MonoBehaviour
             Sfx.Play(SfxId.BuildPlaceFail);
             return;
         }
-        if (!inventory.TryConsumeOne(placingItem))
+        if (!TryConsumePlacementItem())
         {
             surface.CloseGroundStationSlot(slot);
-            Sfx.Play(SfxId.BuildPlaceFail);
             return;
         }
 
@@ -896,6 +1101,7 @@ public class BuildPlacer : MonoBehaviour
         if (inventoryUi != null) inventoryUi.RefreshAll();
         Sfx.Play(SfxId.BuildPlace);
         PurchaseUndoManager.Ensure()?.NotifyStationPlaced(placingItem, placed);
+        ConnectRecommendedStationFlow(placed);
         CancelPlacementIfOutOfStock();
     }
 
@@ -1154,29 +1360,6 @@ public class BuildPlacer : MonoBehaviour
                 return placed.gameObject;
         }
 
-        // Keep fallback selection on the visible station model. Do not resolve
-        // worker stand tiles or the station footprint back to the station, since
-        // the green interaction highlights are guidance only, not click targets.
-        StationNode nearestStation = null;
-        float nearestDistance = float.MaxValue;
-        StationNode[] stations = FindObjectsByType<StationNode>(
-            FindObjectsInactive.Exclude, FindObjectsSortMode.None);
-        foreach (StationNode station in stations)
-        {
-            if (station == null || !station.gameObject.activeInHierarchy
-                || !TryGetStationModelBounds(station, out Bounds bounds)
-                || !bounds.IntersectRay(ray, out float distance))
-                continue;
-            if (distance >= nearestDistance) continue;
-            nearestStation = station;
-            nearestDistance = distance;
-        }
-        if (nearestStation != null)
-        {
-            PlacedBuildItem marker = nearestStation.GetComponentInParent<PlacedBuildItem>();
-            return marker != null ? marker.gameObject : nearestStation.gameObject;
-        }
-
         // Preserve footprint targeting for non-station build objects, which do
         // not have a dedicated model collider on every prefab.
         if (TryGetFloorAimPoint(out Vector3 aim) && grid.WorldToCell(aim, out int cellX, out int cellY))
@@ -1238,25 +1421,6 @@ public class BuildPlacer : MonoBehaviour
             ? tiles.buildModeHighlight.transform : null;
         return highlight != null
             && (collider.transform == highlight || collider.transform.IsChildOf(highlight));
-    }
-
-    static bool TryGetStationModelBounds(StationNode station, out Bounds bounds)
-    {
-        bounds = new Bounds();
-        if (station == null) return false;
-        Transform highlight = station.GetComponent<StationInteractionTiles>()?.buildModeHighlight?.transform;
-        bool found = false;
-        foreach (Renderer renderer in station.GetComponentsInChildren<Renderer>(true))
-        {
-            if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy
-                || renderer is LineRenderer || renderer.GetComponentInParent<Canvas>() != null
-                || renderer.gameObject.name.EndsWith("_Rim")
-                || (highlight != null && (renderer.transform == highlight || renderer.transform.IsChildOf(highlight))))
-                continue;
-            if (!found) { bounds = renderer.bounds; found = true; }
-            else bounds.Encapsulate(renderer.bounds);
-        }
-        return found;
     }
 
     /// <summary>Resolve the same placed object Build mode targets under the pointer.</summary>
@@ -1570,17 +1734,10 @@ public class BuildPlacer : MonoBehaviour
             valid = false;
             break;
         }
+        foreach (GroupMoveMember member in groupMoveMembers)
+            SetPlacementPreviewValidity(member.root, valid);
         if (!valid)
         {
-            foreach (GroupMoveMember member in groupMoveMembers)
-            {
-                grid.ReleaseInteractionHighlightForPlacement(
-                    member.root.GetComponent<StationInteractionTiles>());
-                member.root.transform.SetPositionAndRotation(
-                    member.originalPosition, member.originalRotation);
-                grid.ReserveInteractionHighlightForPlacement(
-                    member.root.GetComponent<StationInteractionTiles>());
-            }
             if (Input.GetMouseButtonDown(0)) Sfx.Play(SfxId.BuildPlaceFail);
             return;
         }
@@ -1593,6 +1750,7 @@ public class BuildPlacer : MonoBehaviour
                 member.sizeX, member.sizeY, true);
             grid.ReserveInteractionHighlightForPlacement(
                 member.root.GetComponent<StationInteractionTiles>());
+            ReleasePlacementPreviewTint(member.root);
             stationMoved |= member.root.GetComponent<StationNode>() != null
                 && (anchorX + member.offsetX != member.originalX
                     || anchorY + member.offsetY != member.originalY);
@@ -1634,6 +1792,8 @@ public class BuildPlacer : MonoBehaviour
         {
             if (member.root == null) continue;
             member.root.transform.SetPositionAndRotation(member.originalPosition, member.originalRotation);
+            SetPlacementPreviewValidity(member.root, true);
+            ReleasePlacementPreviewTint(member.root);
             grid.SetOccupied(member.originalX, member.originalY, member.sizeX, member.sizeY, true);
             grid.ReserveInteractionHighlightForPlacement(
                 member.root.GetComponent<StationInteractionTiles>());
@@ -1947,6 +2107,8 @@ public class BuildPlacer : MonoBehaviour
     {
         GameObject movedObject = draggingObject;
         SetPreviewVisible(movedObject, true);
+        SetPlacementPreviewValidity(movedObject, true);
+        ReleasePlacementPreviewTint(movedObject);
         bool moved = movedObject != null
             && (Vector3.Distance(movedObject.transform.position, dragOriginalPosition) > 0.05f
                 || Quaternion.Angle(movedObject.transform.rotation, dragOriginalWorldRotation) > 1f);
@@ -2010,8 +2172,8 @@ public class BuildPlacer : MonoBehaviour
         if (GameTimeManager.Instance != null && GameTimeManager.Instance.IsShiftInProgress) return;
         if (placingItem == null) return;
 
-        // Must own one to place. A stale ghost is cancelled immediately.
-        if (inventory.GetCount(placingItem) <= 0)
+        // Require either owned inventory or an affordable purchase awaiting placement.
+        if (inventory.GetCount(placingItem) <= 0 && !pendingPurchaseForPlacement)
         {
             CancelPlacement();
             return;
@@ -2034,9 +2196,8 @@ public class BuildPlacer : MonoBehaviour
         }
 
         // Consume inventory
-        if (!inventory.TryConsumeOne(placingItem))
+        if (!TryConsumePlacementItem())
         {
-            Sfx.Play(SfxId.UiError);
             return;
         }
 
@@ -2068,6 +2229,8 @@ public class BuildPlacer : MonoBehaviour
         if (undo != null)
             undo.NotifyStationPlaced(placingItem, placed);
 
+        ConnectRecommendedStationFlow(placed);
+
         CancelPlacementIfOutOfStock();
     }
 
@@ -2076,7 +2239,7 @@ public class BuildPlacer : MonoBehaviour
         if (placingItem == null || placingItem.placementSurface != ItemDefinition.PlacementSurface.CustomerWall)
             return;
         CustomerWallDoor previewDoor = ghost != null ? ghost.GetComponent<CustomerWallDoor>() : null;
-        if (inventory.GetCount(placingItem) <= 0)
+        if (inventory.GetCount(placingItem) <= 0 && !pendingPurchaseForPlacement)
         {
             CancelPlacement();
             return;
@@ -2086,9 +2249,8 @@ public class BuildPlacer : MonoBehaviour
             Sfx.Play(SfxId.BuildPlaceFail);
             return;
         }
-        if (!inventory.TryConsumeOne(placingItem))
+        if (!TryConsumePlacementItem())
         {
-            Sfx.Play(SfxId.UiError);
             return;
         }
 
@@ -2551,14 +2713,13 @@ public class BuildPlacer : MonoBehaviour
     void TryPlaceOnCounter(CounterSurface surface, int slot)
     {
         if (placingItem == null || surface == null || !surface.IsAvailable) return;
-        if (inventory.GetCount(placingItem) <= 0)
+        if (inventory.GetCount(placingItem) <= 0 && !pendingPurchaseForPlacement)
         {
             CancelPlacement();
             return;
         }
-        if (!inventory.TryConsumeOne(placingItem))
+        if (!TryConsumePlacementItem())
         {
-            Sfx.Play(SfxId.UiError);
             return;
         }
 
@@ -2585,6 +2746,7 @@ public class BuildPlacer : MonoBehaviour
 
         var undo = PurchaseUndoManager.Ensure();
         if (undo != null) undo.NotifyStationPlaced(placingItem, placed);
+        ConnectRecommendedStationFlow(placed);
         CancelPlacementIfOutOfStock();
     }
 
@@ -2592,6 +2754,18 @@ public class BuildPlacer : MonoBehaviour
     {
         if (placingItem != null && (inventory == null || inventory.GetCount(placingItem) <= 0))
             CancelPlacement();
+    }
+
+    bool TryConsumePlacementItem()
+    {
+        if (inventory == null || !inventory.TryConsumeForPlacement(placingItem, out bool purchasedNow))
+        {
+            Sfx.Play(SfxId.UiError);
+            return false;
+        }
+        if (purchasedNow)
+            Sfx.Play(SfxId.Purchase);
+        return true;
     }
 
     /// <summary>
@@ -3056,6 +3230,33 @@ public class BuildPlacer : MonoBehaviour
             recommendedRecipeOutput = null;
             recommendedSupplyItem = null;
         }
+    }
+
+    void ConnectRecommendedStationFlow(GameObject placed)
+    {
+        GameObject anchor = recommendedFlowAnchorStation;
+        bool newStationFeedsAnchor = recommendedStationFeedsAnchor;
+        recommendedFlowAnchorStation = null;
+        recommendedStationFeedsAnchor = false;
+        if (anchor == null || placed == null || anchor == placed) return;
+
+        ProductionManager production = ProductionManager.Instance;
+        if (production == null) return;
+
+        GameObject from = newStationFeedsAnchor ? placed : anchor;
+        GameObject to = newStationFeedsAnchor ? anchor : placed;
+        if (!production.TryConnectStationsIntoFlow(from, to,
+            out ProductionFlowPlan flow, out string reason))
+        {
+            Debug.LogWarning("Could not automatically connect the recommended station: " + reason);
+            Sfx.Play(SfxId.UiError);
+            return;
+        }
+
+        WorkerAssignmentLinkVisuals.SetFocusedFlow(flow);
+        WorkerAssignmentLinkVisuals.NotifyLinksChanged();
+        FindFirstObjectByType<WorkersUI>()?.RefreshFlowOnly();
+        Sfx.Play(SfxId.AssignOutput);
     }
 
     public static void ConfigurePlacedObject(GameObject placed, ItemDefinition item)
