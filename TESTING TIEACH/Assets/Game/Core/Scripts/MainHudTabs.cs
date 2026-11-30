@@ -9,6 +9,7 @@ using TMPro;
 /// </summary>
 public class MainHudTabs : MonoBehaviour
 {
+    public static MainHudTabs Instance { get; private set; }
     public const string StripName = "MainHudTabs";
     const string KitchenWorkspaceTabsName = "KitchenWorkspaceTabs";
 
@@ -50,6 +51,7 @@ public class MainHudTabs : MonoBehaviour
     bool visualStateKnown;
     bool displayedInventoryOpen;
     bool displayedManagementOpen;
+    bool displayedFlowCaptureOpen;
     bool displayedBuildLocked;
     bool sourceButtonsResolved;
     Button inventorySourceButton;
@@ -67,6 +69,15 @@ public class MainHudTabs : MonoBehaviour
     public Transform BusinessTabTransform => InventoryTabTransform;
     public Button KitchenButton => inventoryTabButton;
     public RectTransform WorkspaceTabsRect => workspaceTabsRect;
+    public static bool IsKitchenWorkspaceOpen => Instance != null && Instance.IsWorkspaceOpen;
+    public static bool CanEditStationLayout => IsKitchenWorkspaceOpen && !IsShiftLocked;
+
+    bool IsWorkspaceOpen => (cachedInventoryUI != null && cachedInventoryUI.IsPanelOpen)
+        || (cachedManagementScreen != null && cachedManagementScreen.IsOpen)
+        || (ManagementModeController.Instance != null
+            && ManagementModeController.Instance.IsCapturingFlow);
+    static bool IsShiftLocked => GameTimeManager.Instance != null
+        && GameTimeManager.Instance.IsShiftInProgress && !ShiftPlanningUI.IsPlanning;
 
     public Button WorkspaceTabButton(int index)
     {
@@ -129,7 +140,13 @@ public class MainHudTabs : MonoBehaviour
 
     void Awake()
     {
+        Instance = this;
         Build();
+    }
+
+    void OnDestroy()
+    {
+        if (Instance == this) Instance = null;
     }
 
     void LateUpdate()
@@ -512,26 +529,34 @@ public class MainHudTabs : MonoBehaviour
 
     void ToggleKitchenWorkspace()
     {
+        if (ManagementModeController.Instance != null
+            && ManagementModeController.Instance.IsCapturingFlow)
+            return;
+
         if (AnyPanelOpen())
         {
             CloseKitchenWorkspace();
             return;
         }
 
-        if (IsBuildLocked() && (selectedWorkspaceTab == 0 || selectedWorkspaceTab == 3))
+        if (IsBuildLocked() && selectedWorkspaceTab == 3)
             selectedWorkspaceTab = 1;
         OpenWorkspaceTab(selectedWorkspaceTab);
     }
 
     public void OpenWorkspaceTab(int index)
     {
+        if (ManagementModeController.Instance != null
+            && ManagementModeController.Instance.IsCapturingFlow)
+            return;
+
         EnsureWorkspaceTabs();
         if (index < 0 || index >= workspaceTabButtons.Length) return;
         if (index == 2 && !MilestoneFeatures.SupplyPlanningUnlocked) return;
         if (OnboardingTutorial.IsFeatureLocked(WorkspaceTabButton(index))) return;
 
         bool buildTab = index == 0 || index == 3;
-        if (buildTab && IsBuildLocked())
+        if (index == 3 && IsBuildLocked())
         {
             Sfx.Play(SfxId.UiError);
             return;
@@ -552,6 +577,11 @@ public class MainHudTabs : MonoBehaviour
                 int targetPanel = FindInventoryPanelIndex(inv,
                     index == 0 ? InventoryUI.StationsPanelName : InventoryUI.CustomizePanelName);
                 if (targetPanel >= 0) inv.SelectTab(targetPanel);
+                // Kitchen is one interaction workspace. Keep management input
+                // active on both inventory subtabs so inspection works without
+                // switching the global game mode.
+                if (inv.modeManager != null)
+                    inv.modeManager.SetMode(GameModeManager.Mode.Manage);
             }
             else FindInventoryButton()?.onClick.Invoke();
             HideLegacyWorkspaceTabs();
@@ -617,7 +647,9 @@ public class MainHudTabs : MonoBehaviour
     {
         var inv = FindFirstObjectByType<InventoryUI>(FindObjectsInactive.Include);
         var mgmt = FindFirstObjectByType<ManagementScreenController>(FindObjectsInactive.Include);
-        return (inv != null && inv.IsPanelOpen) || (mgmt != null && mgmt.IsOpen);
+        return (inv != null && inv.IsPanelOpen) || (mgmt != null && mgmt.IsOpen)
+            || (ManagementModeController.Instance != null
+                && ManagementModeController.Instance.IsCapturingFlow);
     }
 
     void HideSourceButtons()
@@ -648,17 +680,18 @@ public class MainHudTabs : MonoBehaviour
     {
         RefreshPageControllerReferences();
         bool buildLocked = IsBuildLocked();
-        if (buildLocked && cachedInventoryUI != null && cachedInventoryUI.IsPanelOpen)
-            cachedInventoryUI.TogglePanel();
         bool inventoryOpen = cachedInventoryUI != null && cachedInventoryUI.IsPanelOpen;
         bool managementOpen = cachedManagementScreen != null && cachedManagementScreen.IsOpen;
+        bool flowCaptureOpen = ManagementModeController.Instance != null
+            && ManagementModeController.Instance.IsCapturingFlow;
 
         if (visualStateKnown && inventoryOpen == displayedInventoryOpen
             && managementOpen == displayedManagementOpen
+            && flowCaptureOpen == displayedFlowCaptureOpen
             && buildLocked == displayedBuildLocked)
             return;
 
-        HudTabColors.Apply(inventoryTabButton, inventoryOpen || managementOpen);
+        HudTabColors.Apply(inventoryTabButton, inventoryOpen || managementOpen || flowCaptureOpen);
         if (inventoryTabButton != null)
         {
             inventoryTabButton.interactable = true;
@@ -678,6 +711,7 @@ public class MainHudTabs : MonoBehaviour
         }
         displayedInventoryOpen = inventoryOpen;
         displayedManagementOpen = managementOpen;
+        displayedFlowCaptureOpen = flowCaptureOpen;
         displayedBuildLocked = buildLocked;
         visualStateKnown = true;
     }
@@ -690,7 +724,9 @@ public class MainHudTabs : MonoBehaviour
 
         bool inventoryOpen = cachedInventoryUI != null && cachedInventoryUI.IsPanelOpen;
         bool managementOpen = cachedManagementScreen != null && cachedManagementScreen.IsOpen;
-        bool workspaceOpen = inventoryOpen || managementOpen;
+        bool flowCaptureOpen = ManagementModeController.Instance != null
+            && ManagementModeController.Instance.IsCapturingFlow;
+        bool workspaceOpen = inventoryOpen || managementOpen || flowCaptureOpen;
         if (workspaceTabsRect != null && workspaceTabsRect.gameObject.activeSelf != workspaceOpen)
             workspaceTabsRect.gameObject.SetActive(workspaceOpen);
 
@@ -707,7 +743,7 @@ public class MainHudTabs : MonoBehaviour
         {
             Button button = workspaceTabButtons[i];
             if (button == null) continue;
-            bool phaseAllowsTab = (!buildLocked || (i != 0 && i != 3))
+            bool phaseAllowsTab = !flowCaptureOpen && (!buildLocked || i != 3)
                 && (i != 2 || MilestoneFeatures.SupplyPlanningUnlocked);
             button.interactable = phaseAllowsTab && !OnboardingTutorial.IsFeatureLocked(button);
             if (!phaseAllowsTab)

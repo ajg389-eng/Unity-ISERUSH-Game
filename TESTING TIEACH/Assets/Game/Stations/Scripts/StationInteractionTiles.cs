@@ -5,7 +5,8 @@ using UnityEngine;
 /// Defines where employees must stand to use a station.
 /// Prefers the green interaction quads on the station model; workers must be
 /// at the center of a quad to interact.
-/// Quads are visible in Inventory/Build mode and hidden in Play/Manage.
+/// Quads stay visible while the Kitchen workspace is open and also appear in
+/// standalone Build mode.
 /// </summary>
 public class StationInteractionTiles : MonoBehaviour
 {
@@ -24,7 +25,7 @@ public class StationInteractionTiles : MonoBehaviour
     public List<Vector2Int> interactionTileOffsets = new List<Vector2Int> { new Vector2Int(0, -1) };
 
     [Header("Build mode highlight (part of station model)")]
-    [Tooltip("Parent of the green interaction Quad(s), or the Quad itself. Shown in Inventory/Build mode, hidden otherwise.")]
+    [Tooltip("Parent of the green interaction Quad(s), or the Quad itself. Shown in Build mode and whenever Kitchen is open.")]
     public GameObject buildModeHighlight;
     [Tooltip("Max XZ distance from a quad center to count as standing on it. If 0, uses 10% of cell size (or 0.1).")]
     public float interactionRadius = 0f;
@@ -403,8 +404,11 @@ public class StationInteractionTiles : MonoBehaviour
         if (modeManager == null) modeManager = FindObjectOfType<GameModeManager>();
         if (buildModeHighlight == null) return;
 
-        // Same as other stations: visible only while Inventory opens Build mode
-        bool show = modeManager != null && modeManager.CurrentMode == GameModeManager.Mode.Build;
+        // Keep the station's green worker-interaction tiles visible throughout
+        // the unified Kitchen workspace, regardless of which Kitchen subtab is
+        // active. Build mode outside the workspace keeps its previous behavior.
+        bool show = (modeManager != null && modeManager.CurrentMode == GameModeManager.Mode.Build)
+            || MainHudTabs.IsKitchenWorkspaceOpen;
         if (!force && lastShown.HasValue && lastShown.Value == show) return;
         lastShown = show;
         buildModeHighlight.SetActive(show);

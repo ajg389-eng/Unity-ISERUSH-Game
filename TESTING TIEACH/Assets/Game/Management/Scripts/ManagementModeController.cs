@@ -132,6 +132,7 @@ public class ManagementModeController : MonoBehaviour
     Vector2 outputDragStartScreen;
     bool outputDragActive;
     bool outputDragMoved;
+    bool outputDragStartedOnRecipePreview;
     bool cachedShiftInProgress;
     LineRenderer outputDragPreview;
     const float OutputDragThresholdPixels = 14f;
@@ -333,6 +334,19 @@ public class ManagementModeController : MonoBehaviour
             return;
         }
 
+        // Flow capture owns world-pointer input while its route editor is open.
+        // The Kitchen workspace state stays open during capture, so this guard
+        // must not let a stale placement/drag state swallow flow mouse events.
+        if (!IsCapturingFlow && MainHudTabs.IsKitchenWorkspaceOpen)
+        {
+            BuildPlacer placer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
+            if (placer != null && (placer.IsPlacing || placer.IsDragging))
+            {
+                CancelOutputDrag();
+                return;
+            }
+        }
+
         if (Input.GetMouseButtonUp(0))
         {
             HandleMouseUp();
@@ -342,7 +356,36 @@ public class ManagementModeController : MonoBehaviour
         if (!Input.GetMouseButtonDown(0)) return;
         if (Camera.main == null) return;
         Ray ray = Camera.main.ScreenPointToRay(Input.mousePosition);
-        if (IsPointerOverUI()) return;
+        bool directFlowEditing = MainHudTabs.IsKitchenWorkspaceOpen && !IsShiftConfigurationLocked;
+        // Station previews are clickable world-space UI. They can overlap both
+        // the station mesh and the flow route, so resolve the station first and
+        // let a drag begin there instead of allowing the route hit target or its
+        // preview button to consume the press.
+        StationNode directFlowStation = directFlowEditing
+            ? FindSelectableStationUnderRay(ray) : null;
+        if (IsPointerOverUI(directFlowStation)) return;
+
+        if (!IsCapturingFlow && directFlowEditing && directFlowStation == null
+            && WorkerAssignmentLinkVisuals.Instance != null
+            && WorkerAssignmentLinkVisuals.Instance.TryGetFlowConnectionAtScreenPoint(
+                Input.mousePosition, 14f, out _,
+                out GameObject clickedFrom, out GameObject clickedTo))
+        {
+            ProductionManager production = ProductionManager.Instance;
+            if (production != null && production.RemoveFlowConnection(clickedFrom, clickedTo,
+                out ProductionFlowPlan updatedFlow))
+            {
+                production.SelectProductionFlow(production.productionFlows.IndexOf(updatedFlow));
+                WorkerAssignmentLinkVisuals.SetFocusedFlow(updatedFlow);
+                WorkerAssignmentLinkVisuals.NotifyLinksChanged();
+                RefreshWorkersUi();
+                Sfx.Play(SfxId.ClearOutput);
+                SetStatus("Removed connection: " + StationNode.EnsureOn(clickedFrom).DisplayName
+                    + " to " + StationNode.EnsureOn(clickedTo).DisplayName + "."
+                    + " Drag between stations to reconnect them.");
+                return;
+            }
+        }
 
         if (IsCapturingFlow)
         {
@@ -382,7 +425,7 @@ public class ManagementModeController : MonoBehaviour
 
         CustomerWallDoor.HideActivePopup();
 
-        StationNode node = FindSelectableStationUnderRay(ray);
+        StationNode node = directFlowStation ?? FindSelectableStationUnderRay(ray);
         if (node == null)
         {
             if (pending == PendingAction.None && !IsCapturingFlow)
@@ -410,6 +453,13 @@ public class ManagementModeController : MonoBehaviour
             return;
         }
 
+        if (directFlowEditing)
+        {
+            HidePopup();
+            BeginOutputDrag(node);
+            return;
+        }
+
         // Start potential drag-to-assign-output from this station.
         SelectStation(node);
     }
@@ -420,6 +470,7 @@ public class ManagementModeController : MonoBehaviour
             return;
 
         StationNode source = outputDragSource;
+        bool startedOnRecipePreview = outputDragStartedOnRecipePreview;
         bool wasDrag = outputDragMoved
             || (Vector2.Distance(outputDragStartScreen, Input.mousePosition) >= OutputDragThresholdPixels);
 
@@ -427,10 +478,10 @@ public class ManagementModeController : MonoBehaviour
         if (wasDrag && Camera.main != null)
         {
             Ray ray = Camera.main.ScreenPointToRay(Input.mousePosition);
-            if (IsCapturingFlow)
+            if (IsCapturingFlow || MainHudTabs.IsKitchenWorkspaceOpen)
             {
                 target = FindFlowCaptureDropStation(ray);
-                if (IsPointerOverUI())
+                if (IsPointerOverUI(target))
                     target = null;
             }
             else if (!IsPointerOverUI()
@@ -456,6 +507,41 @@ public class ManagementModeController : MonoBehaviour
             return;
         }
 
+        if (MainHudTabs.IsKitchenWorkspaceOpen && !IsShiftConfigurationLocked)
+        {
+            if (!wasDrag)
+            {
+                if (source != null && !startedOnRecipePreview) SelectStation(source);
+                return;
+            }
+            if (source == null || target == null)
+            {
+                SetStatus("Connection cancelled. Release over another station.");
+                return;
+            }
+            if (!CanLinkOutput(source, target, out string reason, checkLegacyCycle: false))
+            {
+                SetStatus(reason);
+                return;
+            }
+            ProductionManager production = ProductionManager.Instance;
+            if (production == null || !production.TryConnectStationsIntoFlow(
+                source.gameObject, target.gameObject, out ProductionFlowPlan updatedFlow,
+                out reason))
+            {
+                SetStatus(reason);
+                return;
+            }
+            production.SelectProductionFlow(production.productionFlows.IndexOf(updatedFlow));
+            WorkerAssignmentLinkVisuals.SetFocusedFlow(updatedFlow);
+            WorkerAssignmentLinkVisuals.NotifyLinksChanged();
+            RefreshWorkersUi();
+            Sfx.Play(SfxId.AssignOutput);
+            SetStatus("Connected " + source.DisplayName + " to " + target.DisplayName
+                + ". Click a flow line to remove it.");
+            return;
+        }
+
         if (!wasDrag || source == null)
             return;
 
@@ -471,7 +557,8 @@ public class ManagementModeController : MonoBehaviour
     void BeginOutputDrag(StationNode source)
     {
         if (!IsCapturingFlow && IsShiftConfigurationLocked) return;
-        if (!IsCapturingFlow && source != null && !CanHaveOutput(source))
+        bool directFlowEditing = !IsCapturingFlow && MainHudTabs.IsKitchenWorkspaceOpen;
+        if (!IsCapturingFlow && !directFlowEditing && source != null && !CanHaveOutput(source))
         {
             CancelOutputDrag();
             SetStatus(source.DisplayName + " is an endpoint and cannot send output onward.");
@@ -482,9 +569,10 @@ public class ManagementModeController : MonoBehaviour
         outputDragStartScreen = Input.mousePosition;
         outputDragActive = source != null;
         outputDragMoved = false;
+        outputDragStartedOnRecipePreview = IsPointerOverStationPreview(source);
         EnsureOutputDragPreview();
-        SetStatus(IsCapturingFlow
-            ? "Drag from " + source.DisplayName + " and release on the next station in this flow."
+        SetStatus(IsCapturingFlow || directFlowEditing
+            ? "Drag from " + source.DisplayName + " to connect it to another station."
             : "Drag from this station to a compatible station, then release to set its output.");
     }
 
@@ -493,6 +581,7 @@ public class ManagementModeController : MonoBehaviour
         outputDragActive = false;
         outputDragMoved = false;
         outputDragSource = null;
+        outputDragStartedOnRecipePreview = false;
         if (outputDragPreview != null)
             outputDragPreview.enabled = false;
     }
@@ -520,10 +609,12 @@ public class ManagementModeController : MonoBehaviour
         EnsureOutputDragPreview();
         Vector3 from = GetStationAnchor(outputDragSource.gameObject);
         Vector3 to = from;
+        bool flowLinkInteraction = IsCapturingFlow
+            || (MainHudTabs.IsKitchenWorkspaceOpen && !IsShiftConfigurationLocked);
 
         Ray ray = Camera.main.ScreenPointToRay(Input.mousePosition);
         StationNode hoveredTarget = null;
-        if (IsCapturingFlow)
+        if (flowLinkInteraction)
         {
             hoveredTarget = FindFlowCaptureDropStation(ray);
             if (hoveredTarget != null)
@@ -555,7 +646,7 @@ public class ManagementModeController : MonoBehaviour
         }
 
         outputDragPreview.enabled = true;
-        if (IsCapturingFlow)
+        if (flowLinkInteraction)
         {
             GridManager grid = GridManager.Instance;
             if (grid != null)
@@ -564,21 +655,38 @@ public class ManagementModeController : MonoBehaviour
                     KitchenEmployee.GetInteractionPosition(outputDragSource.gameObject));
                 from = WorkerAssignmentLinkVisuals.GetNearestPlacedTileCenter(
                     outputDragSource.gameObject, grid, flowNode);
-                to = grid.GetCellCenter(to);
                 // Keep the in-progress connection easy to see above station
                 // previews and floor markings. The committed flow route still
                 // snaps to the tile grid after the player releases the drag.
                 float y = grid.Origin.y + 1.25f;
                 from.y = y;
-                to.y = y;
-                outputDragPreview.positionCount = 2;
-                outputDragPreview.SetPosition(0, from);
-                outputDragPreview.SetPosition(1, to);
+                if (hoveredTarget != null)
+                {
+                    to = GetStationVisualCenter(hoveredTarget.transform);
+                    float bridgeY = Mathf.Max(y, GetStationBounds(hoveredTarget.transform).max.y) + 0.55f;
+                    outputDragPreview.positionCount = 4;
+                    outputDragPreview.SetPosition(0, from);
+                    outputDragPreview.SetPosition(1, new Vector3(from.x, bridgeY, from.z));
+                    outputDragPreview.SetPosition(2, new Vector3(to.x, bridgeY, to.z));
+                    outputDragPreview.SetPosition(3, to);
+                }
+                else
+                {
+                    to = grid.GetCellCenter(to);
+                    to.y = y;
+                    outputDragPreview.positionCount = 2;
+                    outputDragPreview.SetPosition(0, from);
+                    outputDragPreview.SetPosition(1, to);
+                }
             }
         }
         else
         {
-            float bridgeY = Mathf.Max(from.y, to.y) + 1.5f;
+            if (hoveredTarget != null)
+                to = GetStationVisualCenter(hoveredTarget.transform);
+            float bridgeY = hoveredTarget != null
+                ? Mathf.Max(from.y, GetStationBounds(hoveredTarget.transform).max.y) + 0.55f
+                : Mathf.Max(from.y, to.y) + 1.5f;
             outputDragPreview.positionCount = 4;
             outputDragPreview.SetPosition(0, from);
             outputDragPreview.SetPosition(1, new Vector3(from.x, bridgeY, from.z));
@@ -590,13 +698,29 @@ public class ManagementModeController : MonoBehaviour
         if (hoveredTarget != null)
             previewColor = (IsCapturingFlow
                 ? CanConnectCapturedFlowStations(outputDragSource, hoveredTarget, out _)
-                : CanLinkOutput(outputDragSource, hoveredTarget, out _))
+                : CanLinkOutput(outputDragSource, hoveredTarget, out _,
+                    checkLegacyCycle: !flowLinkInteraction))
                 ? new Color(0.35f, 0.9f, 0.58f, 0.95f)
                 : new Color(0.95f, 0.28f, 0.25f, 0.95f);
         outputDragPreview.startColor = previewColor;
         outputDragPreview.endColor = previewColor;
         if (outputDragPreview.material != null)
             outputDragPreview.material.color = previewColor;
+    }
+
+    static Bounds GetStationBounds(Transform station)
+    {
+        if (station == null) return new Bounds();
+        Collider collider = station.GetComponentInChildren<Collider>();
+        if (collider != null && collider.enabled && !collider.isTrigger)
+            return collider.bounds;
+        Renderer renderer = station.GetComponentInChildren<Renderer>();
+        return renderer != null ? renderer.bounds : new Bounds(station.position, Vector3.one);
+    }
+
+    static Vector3 GetStationVisualCenter(Transform station)
+    {
+        return GetStationBounds(station).center;
     }
 
     void EnsureOutputDragPreview()
@@ -1049,6 +1173,9 @@ public class ManagementModeController : MonoBehaviour
         CloseRecipePicker();
         Sfx.Play(SfxId.StationSelect);
         SetSelectedStation(node);
+        if (MainHudTabs.IsKitchenWorkspaceOpen)
+            FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include)
+                ?.SelectStationForUnifiedWorkspace(node.gameObject);
         pending = PendingAction.None;
         EnsurePopup();
         if (stationPopup != null)
@@ -3402,9 +3529,14 @@ public class ManagementModeController : MonoBehaviour
             summarySize.minHeight = 36f;
             summarySize.preferredHeight = 36f;
         }
-        SetStationHighlighted(selectedStation, false);
+        // BuildPlacer owns the shared multi-selection while Kitchen is open.
+        // Clearing its previous single-station highlight here would make
+        // Ctrl/Shift-selected stations appear to lose their selection.
+        if (!MainHudTabs.IsKitchenWorkspaceOpen)
+            SetStationHighlighted(selectedStation, false);
         selectedStation = node;
-        SetStationHighlighted(selectedStation, true);
+        if (!MainHudTabs.IsKitchenWorkspaceOpen)
+            SetStationHighlighted(selectedStation, true);
     }
 
     void ClearSelection()
@@ -3416,6 +3548,9 @@ public class ManagementModeController : MonoBehaviour
     {
         SetStationHighlighted(selectedStation, false);
         selectedStation = null;
+        if (MainHudTabs.IsKitchenWorkspaceOpen)
+            FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include)
+                ?.SelectStationForUnifiedWorkspace(null);
         selectedHighlight = null;
         HidePopup();
         if (IsCapturingFlow && capturedFlow != null)
@@ -3541,6 +3676,16 @@ public class ManagementModeController : MonoBehaviour
     public void BeginFlowCapture(ProductionFlowPlan flow, bool isNew = true)
     {
         if (flow == null) return;
+
+        // The unified Kitchen workspace shares input with BuildPlacer. Clear
+        // any pending placement or station move before flow capture takes over.
+        BuildPlacer placer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
+        if (placer != null)
+        {
+            placer.CancelPlacement();
+            placer.CancelDrag();
+        }
+
         if (modeManager != null)
             modeManager.SetMode(GameModeManager.Mode.Manage);
 
@@ -3955,16 +4100,18 @@ public class ManagementModeController : MonoBehaviour
 
     void EnsureFlowCaptureHud()
     {
+        Canvas flowCanvas = ResolvePersistentPlayerCanvas();
+        if (flowCanvas != null)
+        {
+            playerUICanvas = flowCanvas;
+            if (flowCaptureHud != null && flowCaptureHud.transform.parent != flowCanvas.transform)
+                flowCaptureHud.transform.SetParent(flowCanvas.transform, false);
+        }
+
         if (flowCaptureHud != null && flowCapturePath != null && flowCaptureFinishButton != null)
         {
             LayoutFlowCaptureHud();
             return;
-        }
-        if (playerUICanvas == null)
-        {
-            var playerUi = GameObject.Find("PlayerUI");
-            if (playerUi != null) playerUICanvas = playerUi.GetComponent<Canvas>();
-            if (playerUICanvas == null) playerUICanvas = FindObjectOfType<Canvas>();
         }
         if (playerUICanvas == null) return;
 
@@ -4024,6 +4171,47 @@ public class ManagementModeController : MonoBehaviour
         WireFlowCaptureButtons();
         flowCaptureHud.transform.SetAsLastSibling();
         flowCaptureHud.SetActive(false);
+    }
+
+    Canvas ResolvePersistentPlayerCanvas()
+    {
+        ManagementScreenController screen = FindFirstObjectByType<ManagementScreenController>(
+            FindObjectsInactive.Include);
+        Transform managementRoot = screen != null && screen.managementPanel != null
+            ? screen.managementPanel.transform : null;
+        bool IsManagementChild(Canvas candidate) => candidate != null
+            && managementRoot != null
+            && (candidate.transform == managementRoot
+                || candidate.transform.IsChildOf(managementRoot));
+
+        var playerUi = GameObject.Find("PlayerUI");
+        if (playerUi != null)
+        {
+            Canvas canvas = playerUi.GetComponent<Canvas>();
+            if (canvas == null) canvas = playerUi.GetComponentInChildren<Canvas>(true);
+            if (canvas != null && !IsManagementChild(canvas)) return canvas;
+        }
+
+        TitleScreenController title = FindFirstObjectByType<TitleScreenController>(FindObjectsInactive.Include);
+        if (title != null && title.inGameUIRoot != null)
+        {
+            Canvas canvas = title.inGameUIRoot.GetComponent<Canvas>();
+            if (canvas == null) canvas = title.inGameUIRoot.GetComponentInChildren<Canvas>(true);
+            if (canvas != null && !IsManagementChild(canvas)) return canvas;
+        }
+
+        Canvas[] canvases = FindObjectsByType<Canvas>(FindObjectsInactive.Include,
+            FindObjectsSortMode.None);
+        for (int i = 0; i < canvases.Length; i++)
+        {
+            Canvas canvas = canvases[i];
+            if (canvas == null || !canvas.isRootCanvas || IsManagementChild(canvas)
+                || canvas.gameObject.name.Contains("Title")) continue;
+            return canvas;
+        }
+
+        return playerUICanvas != null && !IsManagementChild(playerUICanvas)
+            ? playerUICanvas : null;
     }
 
     void LayoutFlowCaptureHud()
@@ -4304,6 +4492,7 @@ public class ManagementModeController : MonoBehaviour
 
     StationNode FindSelectableStationUnderRay(Ray ray)
     {
+        Physics.SyncTransforms();
         // Use Build mode's object resolver first. It accounts for station
         // colliders, counter slots, and floor footprints, keeping the same placed
         // object under the pointer selected in both modes.
@@ -4323,14 +4512,15 @@ public class ManagementModeController : MonoBehaviour
         System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
         foreach (RaycastHit hit in hits)
         {
+            if (IsInteractionHighlightCollider(hit.collider)) continue;
             StationNode node = StationNode.FindFromCollider(hit.collider);
             if (node != null && node.gameObject.activeInHierarchy)
                 return node;
         }
 
-        // Some station models have no collider on the visible mesh. Build mode
-        // still lets the player target their footprint, so Business selection
-        // falls back to the rendered station bounds on that same pointer ray.
+        // Some station models have no collider on the visible mesh. Use the
+        // rendered model bounds as a fallback, excluding the green worker
+        // interaction tiles so those highlights never become click targets.
         StationNode nearestStation = null;
         float nearestDistance = float.MaxValue;
         StationNode[] stations = FindObjectsByType<StationNode>(
@@ -4373,6 +4563,7 @@ public class ManagementModeController : MonoBehaviour
 
     StationNode FindFlowStationUnderRay(Ray ray)
     {
+        Physics.SyncTransforms();
         // Reuse Build mode's object resolver first so flow capture targets the
         // same placed station, including stations selected through their floor
         // footprint or a counter slot.
@@ -4392,6 +4583,7 @@ public class ManagementModeController : MonoBehaviour
         System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
         foreach (RaycastHit hit in hits)
         {
+            if (IsInteractionHighlightCollider(hit.collider)) continue;
             StationNode node = StationNode.FindFromCollider(hit.collider);
             if (IsValidFlowStation(node)) return node;
         }
@@ -4419,15 +4611,29 @@ public class ManagementModeController : MonoBehaviour
 
     StationNode FindStationAtPointer(Ray ray)
     {
+        Physics.SyncTransforms();
         // During flow capture, prefer the station on the first collider under
         // the pointer. The bounds fallback handles station surfaces without a
         // collider, but can overlap the neighboring Freezer/Grill footprints.
         if (Physics.Raycast(ray, out RaycastHit hit, 500f, clickLayer))
         {
-            StationNode direct = StationNode.FindFromCollider(hit.collider);
-            if (IsValidFlowStation(direct)) return direct;
+            if (!IsInteractionHighlightCollider(hit.collider))
+            {
+                StationNode direct = StationNode.FindFromCollider(hit.collider);
+                if (IsValidFlowStation(direct)) return direct;
+            }
         }
         return FindFlowStationUnderRay(ray);
+    }
+
+    static bool IsInteractionHighlightCollider(Collider collider)
+    {
+        if (collider == null) return false;
+        StationInteractionTiles tiles = collider.GetComponentInParent<StationInteractionTiles>();
+        Transform highlight = tiles != null && tiles.buildModeHighlight != null
+            ? tiles.buildModeHighlight.transform : null;
+        return highlight != null
+            && (collider.transform == highlight || collider.transform.IsChildOf(highlight));
     }
 
     StationNode FindFlowCaptureStartStation(Ray ray)
@@ -4455,11 +4661,19 @@ public class ManagementModeController : MonoBehaviour
         if (station == null) return false;
 
         bool found = false;
+        StationInteractionTiles interactionTiles = station.GetComponent<StationInteractionTiles>();
+        Transform interactionHighlight = interactionTiles != null
+            && interactionTiles.buildModeHighlight != null
+                ? interactionTiles.buildModeHighlight.transform : null;
         foreach (Renderer renderer in station.GetComponentsInChildren<Renderer>(true))
         {
             if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy
                 || renderer is LineRenderer
-                || renderer.GetComponentInParent<Canvas>() != null) continue;
+                || renderer.GetComponentInParent<Canvas>() != null
+                || renderer.gameObject.name.EndsWith("_Rim")
+                || (interactionHighlight != null
+                    && (renderer.transform == interactionHighlight
+                        || renderer.transform.IsChildOf(interactionHighlight)))) continue;
             if (!found) { bounds = renderer.bounds; found = true; }
             else bounds.Encapsulate(renderer.bounds);
         }
@@ -4467,32 +4681,12 @@ public class ManagementModeController : MonoBehaviour
         foreach (Collider collider in station.GetComponentsInChildren<Collider>(true))
         {
             if (collider == null || !collider.enabled || collider.isTrigger
-                || collider.GetComponentInParent<Canvas>() != null) continue;
+                || collider.GetComponentInParent<Canvas>() != null
+                || (interactionHighlight != null
+                    && (collider.transform == interactionHighlight
+                        || collider.transform.IsChildOf(interactionHighlight)))) continue;
             if (!found) { bounds = collider.bounds; found = true; }
             else bounds.Encapsulate(collider.bounds);
-        }
-
-        BuildFootprint footprint = station.GetComponent<BuildFootprint>();
-        GridManager grid = GridManager.Instance;
-        if (footprint != null && grid != null)
-        {
-            footprint.EnsureMatchesPlacedItem();
-            int sizeX = Mathf.Max(1, footprint.sizeX);
-            int sizeY = Mathf.Max(1, footprint.sizeY);
-            int yaw = Mathf.RoundToInt(station.transform.eulerAngles.y / 90f) & 3;
-            if (yaw == 1 || yaw == 3)
-            {
-                int swap = sizeX;
-                sizeX = sizeY;
-                sizeY = swap;
-            }
-
-            float height = found ? Mathf.Max(1.5f, bounds.size.y) : 1.5f;
-            Bounds footprintBounds = new Bounds(
-                station.transform.position + Vector3.up * height * 0.5f,
-                new Vector3(sizeX * grid.cellSize, height, sizeY * grid.cellSize));
-            if (!found) { bounds = footprintBounds; found = true; }
-            else bounds.Encapsulate(footprintBounds);
         }
 
         if (found)
@@ -4511,7 +4705,7 @@ public class ManagementModeController : MonoBehaviour
         if (statusText != null) statusText.text = msg;
     }
 
-    static bool IsPointerOverUI()
+    static bool IsPointerOverUI(StationNode allowedStationPreview = null)
     {
         // While drawing a flow, only actual controls should consume pointer
         // input. Decorative overlays and transparent HUD backgrounds otherwise
@@ -4530,12 +4724,79 @@ public class ManagementModeController : MonoBehaviour
             FlowUiRaycastResults.Clear();
             eventSystem.RaycastAll(flowUiPointerData, FlowUiRaycastResults);
             foreach (var result in FlowUiRaycastResults)
-                if (result.gameObject != null
-                    && result.gameObject.GetComponentInParent<Selectable>() != null)
+            {
+                if (IsStationPreviewFor(result.gameObject, allowedStationPreview))
+                    continue;
+                Selectable selectable = result.gameObject != null
+                    ? result.gameObject.GetComponentInParent<Selectable>() : null;
+                if (selectable != null && selectable.IsInteractable())
                     return true;
+            }
             return false;
         }
-        return UIInputFocusGuard.IsPointerOverInteractiveUI;
+        if (allowedStationPreview == null)
+            return UIInputFocusGuard.IsPointerOverInteractiveUI;
+
+        var normalEventSystem = UnityEngine.EventSystems.EventSystem.current;
+        if (normalEventSystem == null) return false;
+        if (flowUiPointerData == null || flowUiEventSystem != normalEventSystem)
+        {
+            flowUiEventSystem = normalEventSystem;
+            flowUiPointerData = new UnityEngine.EventSystems.PointerEventData(normalEventSystem);
+        }
+        flowUiPointerData.Reset();
+        flowUiPointerData.position = Input.mousePosition;
+        FlowUiRaycastResults.Clear();
+        normalEventSystem.RaycastAll(flowUiPointerData, FlowUiRaycastResults);
+
+        InventoryUI inventoryUI = UnityEngine.Object.FindFirstObjectByType<InventoryUI>(FindObjectsInactive.Include);
+        ManagementScreenController managementScreen = UnityEngine.Object.FindFirstObjectByType<ManagementScreenController>(FindObjectsInactive.Include);
+        foreach (var result in FlowUiRaycastResults)
+        {
+            GameObject hit = result.gameObject;
+            if (hit == null || IsStationPreviewFor(hit, allowedStationPreview)) continue;
+
+            if (hit.GetComponentInParent<Selectable>() != null)
+                return true;
+
+            Canvas hitCanvas = hit.GetComponentInParent<Canvas>();
+            if (hitCanvas != null && hitCanvas.renderMode == RenderMode.WorldSpace)
+                continue;
+
+            bool insideBuildPanel = inventoryUI != null && inventoryUI.IsPanelOpen
+                && inventoryUI.panel != null && hit.transform.IsChildOf(inventoryUI.panel.transform);
+            bool insideBusinessPanel = managementScreen != null && managementScreen.IsOpen
+                && managementScreen.managementPanel != null
+                && hit.transform.IsChildOf(managementScreen.managementPanel.transform);
+            if (insideBuildPanel || insideBusinessPanel) continue;
+            return true;
+        }
+        return false;
+    }
+
+    static bool IsStationPreviewFor(GameObject hit, StationNode station)
+    {
+        if (hit == null || station == null) return false;
+        FlowStationRecipePreviewBadge preview = hit.GetComponentInParent<FlowStationRecipePreviewBadge>();
+        return preview != null && preview.station == station;
+    }
+
+    static bool IsPointerOverStationPreview(StationNode station)
+    {
+        var eventSystem = UnityEngine.EventSystems.EventSystem.current;
+        if (station == null || eventSystem == null) return false;
+        if (flowUiPointerData == null || flowUiEventSystem != eventSystem)
+        {
+            flowUiEventSystem = eventSystem;
+            flowUiPointerData = new UnityEngine.EventSystems.PointerEventData(eventSystem);
+        }
+        flowUiPointerData.Reset();
+        flowUiPointerData.position = Input.mousePosition;
+        FlowUiRaycastResults.Clear();
+        eventSystem.RaycastAll(flowUiPointerData, FlowUiRaycastResults);
+        foreach (var result in FlowUiRaycastResults)
+            if (IsStationPreviewFor(result.gameObject, station)) return true;
+        return false;
     }
 
     void EnsurePopup()

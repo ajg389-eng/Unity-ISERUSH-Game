@@ -130,7 +130,9 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
 
         Image background = GetComponent<Image>();
         background.color = HudTabColors.Strip;
-        background.raycastTarget = true;
+        // Let UI beneath unused toolbar space receive clicks. The Move/Delete
+        // buttons remain raycast targets themselves.
+        background.raycastTarget = false;
 
         canvasGroup = GetComponent<CanvasGroup>();
         if (canvasGroup == null) canvasGroup = gameObject.AddComponent<CanvasGroup>();
@@ -368,7 +370,8 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
     bool IsPostTutorialBuildMode => placer != null && placer.modeManager != null
         && OnboardingTutorial.IsComplete
         && !TitleScreenController.IsTitleScreenActive
-        && placer.modeManager.CurrentMode == GameModeManager.Mode.Build;
+        && (placer.modeManager.CurrentMode == GameModeManager.Mode.Build
+            || MainHudTabs.IsKitchenWorkspaceOpen);
 
     public void Refresh()
     {
@@ -400,7 +403,9 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
             && !fixedDoorSelected && !placer.IsDragging && !placer.IsPlacing;
         if (moveButton != null) moveButton.interactable = canEdit;
         if (deleteButton != null) deleteButton.interactable = canEdit;
-        SetVisible(IsPostTutorialBuildMode);
+        bool hasActionContent = count > 0 || placementInstructionActive
+            || (messageLabel != null && messageLabel.gameObject.activeSelf);
+        SetVisible(IsPostTutorialBuildMode && hasActionContent);
     }
 
     void SetVisible(bool visible)

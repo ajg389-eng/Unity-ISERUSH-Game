@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 
 /// <summary>
@@ -607,6 +608,13 @@ public partial class ProductionManager : MonoBehaviour
         return ScheduledProduction.GetPredictedOutputPerMinute(item);
     }
 
+    /// <summary>Steady-state delivered rate for an item from one specific flow.</summary>
+    public float GetPredictedOutputPerMinute(ProductionFlowPlan flow, ItemDefinition item)
+    {
+        if (!useScheduledProduction || flow == null || item == null) return 0f;
+        return ScheduledProduction.GetPredictedOutputPerMinute(flow, item);
+    }
+
     /// <summary>Starts a clean rolling output window for the next player-run shift.</summary>
     public void BeginShiftThroughputTracking()
     {
@@ -917,6 +925,315 @@ public partial class ProductionManager : MonoBehaviour
         SyncLegacyFlowSelection();
         NotifyProductionStateChanged(0f);
         return flow;
+    }
+
+    public bool TryConnectStationsIntoFlow(GameObject fromStation, GameObject toStation,
+        out ProductionFlowPlan updatedFlow, out string reason)
+    {
+        updatedFlow = null;
+        reason = "Drag from one station to another to connect them.";
+        if (fromStation == null || toStation == null || fromStation == toStation)
+            return false;
+
+        EnsureProductionFlows();
+        MergeFlowsThatShareStations();
+        ProductionFlowPlan sourceFlow = FindFlowContainingStation(fromStation);
+        ProductionFlowPlan targetFlow = FindFlowContainingStation(toStation);
+
+        ProductionFlowPlan destinationFlow = sourceFlow ?? targetFlow;
+        if (destinationFlow == null)
+        {
+            ProductionFlowPlan selected = SelectedFlow;
+            destinationFlow = selected != null && selected.stations.Count == 0
+                && selected.connections.Count == 0 ? selected : CreateProductionFlow();
+        }
+
+        var prospectiveStations = new HashSet<GameObject>(destinationFlow.stations);
+        if (sourceFlow != null && targetFlow != null && sourceFlow != targetFlow)
+            prospectiveStations.UnionWith(targetFlow.stations);
+        prospectiveStations.Add(fromStation);
+        prospectiveStations.Add(toStation);
+        if (prospectiveStations.Count > WorkerFlowAssigner.MaxSteps)
+        {
+            reason = "This flow has reached the " + WorkerFlowAssigner.MaxSteps + " station limit.";
+            return false;
+        }
+
+        if (WouldCreateFlowCycle(fromStation, toStation, sourceFlow, targetFlow))
+        {
+            reason = "That connection would create a production loop.";
+            return false;
+        }
+
+        if (sourceFlow != null && targetFlow != null && sourceFlow != targetFlow)
+            MergeProductionFlows(sourceFlow, targetFlow);
+        else if (destinationFlow != null)
+            destinationFlow = FindFlowContainingStation(fromStation)
+                ?? FindFlowContainingStation(toStation) ?? destinationFlow;
+
+        destinationFlow.kind = KitchenFlowKind.Custom;
+        if (!destinationFlow.stations.Contains(fromStation)) destinationFlow.stations.Add(fromStation);
+        if (!destinationFlow.stations.Contains(toStation)) destinationFlow.stations.Add(toStation);
+        if (!destinationFlow.AddConnection(fromStation, toStation))
+        {
+            reason = "Those stations are already connected.";
+            return false;
+        }
+
+        WorkerFlowAssigner.RebuildStepIdsFromStations(destinationFlow);
+        selectedFlowIndex = productionFlows.IndexOf(destinationFlow);
+        lastFlowBalance = destinationFlow.workers.Count > 0
+            ? WorkerFlowAssigner.ApplyBalancedTeam(destinationFlow)
+            : null;
+        RemoveEmptyProductionFlows(destinationFlow);
+        RefreshAutomaticProductionFlowNames();
+        SyncLegacyFlowSelection();
+        NotifyProductionStateChanged(0f);
+        KitchenEmployee.NotifyWorkerAssignmentsChanged();
+        updatedFlow = destinationFlow;
+        reason = "Connected " + GetStationDisplayName(fromStation) + " to "
+            + GetStationDisplayName(toStation) + ".";
+        return true;
+    }
+
+    public bool RemoveFlowConnection(GameObject fromStation, GameObject toStation,
+        out ProductionFlowPlan primaryFlow)
+    {
+        primaryFlow = null;
+        if (fromStation == null || toStation == null || productionFlows == null) return false;
+        ProductionFlowPlan flow = productionFlows.Find(candidate => candidate != null
+            && candidate.HasConnection(fromStation, toStation));
+        if (flow == null) return false;
+
+        flow.connections.RemoveAll(connection => connection != null
+            && connection.from == fromStation && connection.to == toStation);
+        List<ProductionFlowConnection> originalConnections = flow.connections
+            .Where(connection => connection != null)
+            .Select(connection => new ProductionFlowConnection(connection.from, connection.to)).ToList();
+        flow.graphInitialized = true;
+        List<List<GameObject>> components = GetFlowComponents(flow);
+        if (components.Count <= 1)
+        {
+            WorkerFlowAssigner.RebuildStepIdsFromStations(flow);
+            lastFlowBalance = flow.workers.Count > 0
+                ? WorkerFlowAssigner.ApplyBalancedTeam(flow) : null;
+            primaryFlow = flow;
+        }
+        else
+        {
+            // Keep the existing flow identity and workers on the largest
+            // connected group. Route the remaining staff to the new group
+            // that contains the most stations they were operating before split.
+            components.Sort((left, right) => right.Count.CompareTo(left.Count));
+            var oldWorkers = new List<KitchenEmployee>(flow.workers);
+            var componentFlows = new List<ProductionFlowPlan>(components.Count) { flow };
+            ReplaceFlowComponent(flow, components[0]);
+            for (int i = 1; i < components.Count; i++)
+            {
+                var splitFlow = new ProductionFlowPlan
+                {
+                    flowName = "Flow",
+                    autoName = true,
+                    kind = KitchenFlowKind.Custom,
+                    graphInitialized = true,
+                    stations = new List<GameObject>(components[i]),
+                    connections = originalConnections.Where(connection => connection != null
+                        && components[i].Contains(connection.from)
+                        && components[i].Contains(connection.to))
+                        .Select(connection => new ProductionFlowConnection(connection.from, connection.to)).ToList(),
+                    stepIds = new List<string>(),
+                    workers = new List<KitchenEmployee>()
+                };
+                WorkerFlowAssigner.RebuildStepIdsFromStations(splitFlow);
+                productionFlows.Add(splitFlow);
+                componentFlows.Add(splitFlow);
+            }
+
+            // The original flow's connections were filtered by the first
+            // component. Build a station-to-component lookup before assigning staff.
+            var componentByStation = new Dictionary<GameObject, ProductionFlowPlan>();
+            for (int i = 0; i < components.Count; i++)
+                foreach (GameObject station in components[i])
+                    if (station != null) componentByStation[station] = componentFlows[i];
+
+            flow.workers.Clear();
+            foreach (ProductionFlowPlan componentFlow in componentFlows)
+                componentFlow.workers.Clear();
+            foreach (KitchenEmployee worker in oldWorkers)
+            {
+                if (worker == null) continue;
+                ProductionFlowPlan bestFlow = componentFlows[0];
+                int bestScore = -1;
+                if (worker.operatedStations != null)
+                {
+                    var scores = new Dictionary<ProductionFlowPlan, int>();
+                    foreach (GameObject operated in worker.operatedStations)
+                        if (operated != null && componentByStation.TryGetValue(operated, out ProductionFlowPlan owner))
+                            scores[owner] = scores.TryGetValue(owner, out int count) ? count + 1 : 1;
+                    foreach (KeyValuePair<ProductionFlowPlan, int> pair in scores)
+                        if (pair.Value > bestScore
+                            || (pair.Value == bestScore && pair.Key.workers.Count < bestFlow.workers.Count))
+                        {
+                            bestFlow = pair.Key;
+                            bestScore = pair.Value;
+                        }
+                }
+                bestFlow.workers.Add(worker);
+            }
+
+            foreach (ProductionFlowPlan componentFlow in componentFlows)
+            {
+                WorkerFlowAssigner.RebuildStepIdsFromStations(componentFlow);
+                if (componentFlow.workers.Count > 0)
+                    lastFlowBalance = WorkerFlowAssigner.ApplyBalancedTeam(componentFlow);
+            }
+            primaryFlow = flow;
+        }
+
+        selectedFlowIndex = productionFlows.IndexOf(primaryFlow);
+        RefreshAutomaticProductionFlowNames();
+        SyncLegacyFlowSelection();
+        NotifyProductionStateChanged(0f);
+        KitchenEmployee.NotifyWorkerAssignmentsChanged();
+        return true;
+    }
+
+    ProductionFlowPlan FindFlowContainingStation(GameObject station)
+    {
+        if (station == null || productionFlows == null) return null;
+        return productionFlows.Find(flow => flow != null && flow.stations != null
+            && flow.stations.Contains(station));
+    }
+
+    void MergeProductionFlows(ProductionFlowPlan primary, ProductionFlowPlan secondary)
+    {
+        if (primary == null || secondary == null || primary == secondary) return;
+        foreach (GameObject station in secondary.stations)
+            if (station != null && !primary.stations.Contains(station)) primary.stations.Add(station);
+        foreach (ProductionFlowConnection connection in secondary.connections)
+            if (connection != null && connection.from != null && connection.to != null
+                && !primary.HasConnection(connection.from, connection.to))
+                primary.connections.Add(new ProductionFlowConnection(connection.from, connection.to));
+        primary.graphInitialized = true;
+        List<KitchenEmployee> movedWorkers = new List<KitchenEmployee>(secondary.workers);
+        foreach (KitchenEmployee worker in movedWorkers)
+            if (worker != null && !primary.workers.Contains(worker)) primary.workers.Add(worker);
+        secondary.workers.Clear();
+        int removedIndex = productionFlows.IndexOf(secondary);
+        productionFlows.Remove(secondary);
+        if (selectedFlowIndex > removedIndex) selectedFlowIndex--;
+        else if (selectedFlowIndex == removedIndex) selectedFlowIndex = productionFlows.IndexOf(primary);
+        WorkerFlowAssigner.RebuildStepIdsFromStations(primary);
+    }
+
+    void MergeFlowsThatShareStations()
+    {
+        if (productionFlows == null) return;
+        bool merged;
+        do
+        {
+            merged = false;
+            for (int first = 0; first < productionFlows.Count && !merged; first++)
+            {
+                ProductionFlowPlan a = productionFlows[first];
+                if (a == null || a.stations == null || a.stations.Count == 0) continue;
+                for (int second = first + 1; second < productionFlows.Count; second++)
+                {
+                    ProductionFlowPlan b = productionFlows[second];
+                    if (b == null || b.stations == null) continue;
+                    if (!a.stations.Any(station => station != null && b.stations.Contains(station))) continue;
+                    MergeProductionFlows(a, b);
+                    merged = true;
+                    break;
+                }
+            }
+        }
+        while (merged);
+    }
+
+    void RemoveEmptyProductionFlows(ProductionFlowPlan keep)
+    {
+        if (productionFlows == null) return;
+        for (int i = productionFlows.Count - 1; i >= 0; i--)
+        {
+            ProductionFlowPlan flow = productionFlows[i];
+            if (flow == null || flow == keep || flow.stations.Count > 0 || flow.workers.Count > 0) continue;
+            productionFlows.RemoveAt(i);
+            if (selectedFlowIndex > i) selectedFlowIndex--;
+        }
+        if (productionFlows.Count == 0) EnsureProductionFlows();
+    }
+
+    static List<List<GameObject>> GetFlowComponents(ProductionFlowPlan flow)
+    {
+        var components = new List<List<GameObject>>();
+        if (flow == null || flow.stations == null) return components;
+        var remaining = new HashSet<GameObject>(flow.stations.Where(station => station != null));
+        while (remaining.Count > 0)
+        {
+            GameObject seed = remaining.First();
+            var component = new List<GameObject>();
+            var open = new Queue<GameObject>();
+            open.Enqueue(seed);
+            remaining.Remove(seed);
+            while (open.Count > 0)
+            {
+                GameObject current = open.Dequeue();
+                component.Add(current);
+                foreach (ProductionFlowConnection connection in flow.connections)
+                {
+                    if (connection == null) continue;
+                    GameObject neighbor = connection.from == current ? connection.to
+                        : connection.to == current ? connection.from : null;
+                    if (neighbor != null && remaining.Remove(neighbor)) open.Enqueue(neighbor);
+                }
+            }
+            components.Add(component);
+        }
+        return components;
+    }
+
+    static void ReplaceFlowComponent(ProductionFlowPlan flow, List<GameObject> stations)
+    {
+        if (flow == null || stations == null) return;
+        var members = new HashSet<GameObject>(stations);
+        flow.stations = new List<GameObject>(stations);
+        flow.connections.RemoveAll(connection => connection == null
+            || !members.Contains(connection.from) || !members.Contains(connection.to));
+        flow.graphInitialized = true;
+        WorkerFlowAssigner.RebuildStepIdsFromStations(flow);
+    }
+
+    bool WouldCreateFlowCycle(GameObject from, GameObject to,
+        ProductionFlowPlan first, ProductionFlowPlan second)
+    {
+        if (from == null || to == null || from == to) return true;
+        var open = new Stack<GameObject>();
+        var visited = new HashSet<GameObject>();
+        open.Push(to);
+        while (open.Count > 0)
+        {
+            GameObject current = open.Pop();
+            if (current == from) return true;
+            if (current == null || !visited.Add(current)) continue;
+            PushOutgoing(first, current, open);
+            if (second != first) PushOutgoing(second, current, open);
+        }
+        return false;
+    }
+
+    static void PushOutgoing(ProductionFlowPlan flow, GameObject station, Stack<GameObject> open)
+    {
+        if (flow?.connections == null) return;
+        foreach (ProductionFlowConnection connection in flow.connections)
+            if (connection != null && connection.from == station && connection.to != null)
+                open.Push(connection.to);
+    }
+
+    static string GetStationDisplayName(GameObject station)
+    {
+        StationNode node = station != null ? StationNode.EnsureOn(station) : null;
+        return node != null ? node.DisplayName : station != null ? station.name : "station";
     }
 
     public void RefreshAutomaticProductionFlowNames()

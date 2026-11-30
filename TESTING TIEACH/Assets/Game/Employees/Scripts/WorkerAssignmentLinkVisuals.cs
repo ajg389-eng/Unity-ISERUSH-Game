@@ -3,6 +3,11 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.Rendering;
 
+public sealed class FlowStationRecipePreviewBadge : MonoBehaviour
+{
+    public StationNode station;
+}
+
 /// <summary>
 /// Draws production flow routes on the floor in Business and Build.
 /// </summary>
@@ -29,6 +34,7 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
     public float raiseHeight = 1.35f;
 
     readonly List<LineRenderer> lines = new List<LineRenderer>();
+    readonly List<FlowConnectionHitTarget> flowConnectionHitTargets = new List<FlowConnectionHitTarget>();
     readonly HashSet<(Vector3, Vector3)> backgroundSegments = new HashSet<(Vector3, Vector3)>();
     readonly List<Transform> recipePreviewBadges = new List<Transform>();
     readonly List<Mesh> generatedMeshes = new List<Mesh>();
@@ -53,6 +59,9 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
     GridManager observedBuildGrid;
     bool buildRoutesDirty;
     bool billboardPoseCached;
+    bool forceShowAllRecipePreviews;
+    float nextRecipePreviewCompletionCheck;
+    readonly HashSet<ProductionFlowPlan> completedPreviewFlows = new HashSet<ProductionFlowPlan>();
     Transform billboardCamera;
     TextMeshPro tutorialStartLabel;
     Vector3 billboardCameraPosition;
@@ -64,8 +73,25 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
     int tutorialFlowConnectionCount;
     bool tutorialFlowActive;
 
+    sealed class FlowConnectionHitTarget
+    {
+        public ProductionFlowPlan flow;
+        public GameObject from;
+        public GameObject to;
+        public Vector3[] points;
+    }
+
     public static bool HasFocusedWorker => Instance != null && Instance.focusedWorker != null;
     public static ProductionFlowPlan FocusedFlow => Instance != null ? Instance.focusedFlow : null;
+    public static bool AreAllRecipePreviewsForcedVisible => Instance != null
+        && Instance.forceShowAllRecipePreviews;
+
+    public static void ToggleRecipePreviewVisibility()
+    {
+        if (Instance == null) return;
+        Instance.forceShowAllRecipePreviews = !Instance.forceShowAllRecipePreviews;
+        Instance.Refresh();
+    }
 
     void Awake()
     {
@@ -107,8 +133,27 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
             return;
         }
 
-        if (mode != renderedMode) RebuildVisuals(mode);
+        bool trackingKitchenMove = mode == GameModeManager.Mode.Manage
+            && MainHudTabs.IsKitchenWorkspaceOpen;
+        if (trackingKitchenMove)
+        {
+            // In the unified Kitchen workspace, BuildPlacer moves stations while
+            // the game remains in Manage mode. Refresh route geometry as the
+            // station preview moves so the flow stays attached to it.
+            UpdateMovePreview();
+            if (mode != renderedMode || buildRoutesDirty)
+                RebuildVisuals(mode);
+        }
+        else if (mode != renderedMode)
+            RebuildVisuals(mode);
         if (mode != GameModeManager.Mode.Manage) return;
+
+        if (Time.unscaledTime >= nextRecipePreviewCompletionCheck)
+        {
+            nextRecipePreviewCompletionCheck = Time.unscaledTime + 0.75f;
+            if (RefreshCompletedPreviewFlows()) RebuildVisuals(mode);
+        }
+
         Camera cam = Camera.main;
         if (cam == null) return;
         Transform cameraTransform = cam.transform;
@@ -281,9 +326,12 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
             DrawAllFlows(includeBusinessFocus: false);
             return;
         }
-        movePreviewPoses.Clear();
-        movingObjects.Clear();
-        previewFootprints.Clear();
+        if (mode != GameModeManager.Mode.Manage || !MainHudTabs.IsKitchenWorkspaceOpen)
+        {
+            movePreviewPoses.Clear();
+            movingObjects.Clear();
+            previewFootprints.Clear();
+        }
         if (mode != GameModeManager.Mode.Manage) return;
 
         DrawAllStationPreviews();
@@ -309,6 +357,219 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
         }
 
         DrawAllFlows(includeBusinessFocus: true);
+    }
+
+    bool RefreshCompletedPreviewFlows()
+    {
+        var completed = new HashSet<ProductionFlowPlan>();
+        ProductionManager production = ProductionManager.Instance;
+        CustomerOrderConfig config = production != null ? production.orderConfig : null;
+        if (production != null && config != null && production.productionFlows != null)
+            foreach (ProductionFlowPlan flow in production.productionFlows)
+                if (IsFlowCompleteAndMeetingDemand(flow, production, config))
+                    completed.Add(flow);
+
+        if (completedPreviewFlows.SetEquals(completed)) return false;
+        completedPreviewFlows.Clear();
+        completedPreviewFlows.UnionWith(completed);
+        return true;
+    }
+
+    static bool IsFlowCompleteAndMeetingDemand(ProductionFlowPlan flow,
+        ProductionManager production, CustomerOrderConfig config)
+    {
+        if (flow == null || production == null || config == null
+            || flow.stations == null || flow.stations.Count == 0)
+            return false;
+        flow.EnsureLegacyConnections();
+        if (flow.connections == null || flow.connections.Count == 0) return false;
+
+        var requiredInputs = new List<ItemDefinition>();
+        var outputItemsAtPickup = new HashSet<ItemDefinition>();
+        bool foundPickup = false;
+        foreach (GameObject station in flow.stations)
+        {
+            if (station == null) return false;
+            if (station.GetComponent<HeatLampStation>() != null)
+            {
+                foundPickup = true;
+                bool hasIncoming = false;
+                foreach (ProductionFlowConnection edge in flow.connections)
+                    if (edge != null && edge.to == station && edge.from != null)
+                        hasIncoming = true;
+                if (!hasIncoming) return false;
+                continue;
+            }
+            if (station.GetComponent<Register>() != null) continue;
+
+            ItemDefinition output = GetSelectedStationItem(station);
+            if (output == null || !HasOutgoingConnection(flow, station)
+                || !CanReachPickup(flow, station))
+                return false;
+
+            GetRequiredStationInputs(station, requiredInputs);
+            foreach (ItemDefinition input in requiredInputs)
+                if (!HasIncomingItemConnection(flow, station, input))
+                    return false;
+            requiredInputs.Clear();
+        }
+
+        foreach (ProductionFlowConnection edge in flow.connections)
+        {
+            if (edge == null || edge.from == null || edge.to == null
+                || edge.to.GetComponent<HeatLampStation>() == null)
+                continue;
+            ItemDefinition output = GetSelectedStationItem(edge.from);
+            if (output != null) outputItemsAtPickup.Add(output);
+        }
+        if (!foundPickup || outputItemsAtPickup.Count == 0) return false;
+
+        foreach (ItemDefinition item in outputItemsAtPickup)
+        {
+            float requiredRate = config.GetCustomerDemandPerMinute(item);
+            if (requiredRate <= 0f
+                || production.GetPredictedOutputPerMinute(flow, item) + 0.01f < requiredRate)
+                return false;
+        }
+        return true;
+    }
+
+    static bool HasOutgoingConnection(ProductionFlowPlan flow, GameObject station)
+    {
+        if (flow?.connections == null || station == null) return false;
+        foreach (ProductionFlowConnection edge in flow.connections)
+            if (edge != null && edge.from == station && edge.to != null) return true;
+        return false;
+    }
+
+    static bool HasIncomingItemConnection(ProductionFlowPlan flow, GameObject station,
+        ItemDefinition item)
+    {
+        if (flow?.connections == null || station == null || item == null) return false;
+        foreach (ProductionFlowConnection edge in flow.connections)
+            if (edge != null && edge.to == station && edge.from != null
+                && GetSelectedStationItem(edge.from) == item)
+                return true;
+        return false;
+    }
+
+    static bool CanReachPickup(ProductionFlowPlan flow, GameObject start)
+    {
+        if (flow?.connections == null || start == null) return false;
+        var pending = new Queue<GameObject>();
+        var visited = new HashSet<GameObject> { start };
+        pending.Enqueue(start);
+        while (pending.Count > 0)
+        {
+            GameObject current = pending.Dequeue();
+            foreach (ProductionFlowConnection edge in flow.connections)
+            {
+                if (edge == null || edge.from != current || edge.to == null) continue;
+                if (edge.to.GetComponent<HeatLampStation>() != null) return true;
+                if (visited.Add(edge.to)) pending.Enqueue(edge.to);
+            }
+        }
+        return false;
+    }
+
+    static void GetRequiredStationInputs(GameObject station, List<ItemDefinition> inputs)
+    {
+        if (station == null || inputs == null) return;
+        inputs.Clear();
+        GrillStation grill = station.GetComponent<GrillStation>();
+        if (grill != null)
+        {
+            AddUniqueItem(inputs, grill.GetSelectedInput());
+            AddUniqueItem(inputs, grill.GetSelectedSecondaryInput());
+            return;
+        }
+        FryerStation fryer = station.GetComponent<FryerStation>();
+        if (fryer != null)
+        {
+            AddUniqueItem(inputs, fryer.GetSelectedInput());
+            return;
+        }
+        CuttingStation cutting = station.GetComponent<CuttingStation>();
+        if (cutting != null)
+        {
+            AddUniqueItem(inputs, cutting.GetSelectedRecipe()?.input);
+            return;
+        }
+        AssemblyStation assembly = station.GetComponent<AssemblyStation>();
+        if (assembly == null) return;
+        AssemblyRecipeDefinition recipe = assembly.GetSelectedRecipe();
+        if (recipe == null) return;
+        if (recipe.RequiresProcessedInput) AddUniqueItem(inputs, recipe.processedInput);
+        AddUniqueItem(inputs, recipe.pantryInput);
+        if (assembly.IsMk2) AddUniqueItem(inputs, recipe.thirdInput);
+    }
+
+    static void AddUniqueItem(List<ItemDefinition> items, ItemDefinition item)
+    {
+        if (item != null && !items.Contains(item)) items.Add(item);
+    }
+
+    bool IsPreviewHiddenByCompletedFlow(GameObject station, ItemDefinition item, bool isInput)
+    {
+        if (forceShowAllRecipePreviews) return false;
+        ProductionManager production = ProductionManager.Instance;
+        if (production?.productionFlows == null || station == null || item == null) return false;
+
+        bool foundOwner = false;
+        if (isInput && station.GetComponent<HeatLampStation>() != null)
+        {
+            foreach (ProductionFlowPlan flow in production.productionFlows)
+            {
+                if (flow == null) continue;
+                flow.EnsureLegacyConnections();
+                if (flow.connections == null) continue;
+                foreach (ProductionFlowConnection edge in flow.connections)
+                {
+                    if (edge == null || edge.to != station || edge.from == null
+                        || GetSelectedStationItem(edge.from) != item)
+                        continue;
+                    foundOwner = true;
+                    if (!completedPreviewFlows.Contains(flow)) return false;
+                }
+            }
+            return foundOwner;
+        }
+
+        foreach (ProductionFlowPlan flow in production.productionFlows)
+        {
+            if (flow == null || flow.stations == null || !flow.stations.Contains(station)) continue;
+            foundOwner = true;
+            if (!completedPreviewFlows.Contains(flow)) return false;
+        }
+        return foundOwner;
+    }
+
+    bool IsPreviewInIncompleteFlow(GameObject station, ItemDefinition item, bool isInput)
+    {
+        ProductionManager production = ProductionManager.Instance;
+        if (production?.productionFlows == null || station == null || item == null) return false;
+
+        if (isInput && station.GetComponent<HeatLampStation>() != null)
+        {
+            foreach (ProductionFlowPlan flow in production.productionFlows)
+            {
+                if (flow == null) continue;
+                flow.EnsureLegacyConnections();
+                if (flow.connections == null) continue;
+                foreach (ProductionFlowConnection edge in flow.connections)
+                    if (edge != null && edge.to == station && edge.from != null
+                        && GetSelectedStationItem(edge.from) == item
+                        && !completedPreviewFlows.Contains(flow))
+                        return true;
+            }
+            return false;
+        }
+
+        foreach (ProductionFlowPlan flow in production.productionFlows)
+            if (flow != null && flow.stations != null && flow.stations.Contains(station)
+                && !completedPreviewFlows.Contains(flow))
+                return true;
+        return false;
     }
 
     void DrawAllFlows(bool includeBusinessFocus)
@@ -393,6 +654,7 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
                 var points = new List<Vector3>();
                 AppendGridLeg(points, grid, from, to);
                 if (points.Count < 2) continue;
+                RegisterFlowConnectionHitTarget(flow, connection, points);
 
                 Color sourceColor = GetFlowNodeColor(connection.from, incoming, outgoing);
                 CreateUniqueFlowRoute(points,
@@ -497,6 +759,7 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
             Vector3 to = grid.GetCellCenter(KitchenEmployee.GetInteractionPosition(connection.to));
             AppendGridLeg(points, grid, from, to);
             if (points.Count < 2) continue;
+            RegisterFlowConnectionHitTarget(flow, connection, points);
             Color sourceColor = GetFlowNodeColor(connection.from, incoming, outgoing);
             CreateUniqueFlowRoute(points,
                 (string.IsNullOrEmpty(flow.flowName) ? "Flow" : flow.flowName)
@@ -1078,8 +1341,65 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
 
     void CreateSelectedItemPreview(GameObject station)
     {
-        ItemDefinition item = GetSelectedStationItem(station);
-        CreateSelectedItemPreview(station, item, 0f);
+        if (station == null) return;
+
+        var indicators = new List<(ItemDefinition item, bool input)>();
+        if (station.GetComponent<HeatLampStation>() != null)
+            AddPickupIncomingItems(station, indicators);
+        else
+        {
+            AddMissingStationInputs(station, indicators);
+
+            ItemDefinition output = GetSelectedStationItem(station);
+            if (output != null)
+                indicators.Add((output, false));
+        }
+
+        if (indicators.Count == 0) return;
+        float verticalSpacing = 0.72f;
+        for (int i = 0; i < indicators.Count; i++)
+        {
+            if (IsPreviewHiddenByCompletedFlow(station, indicators[i].item, indicators[i].input))
+                continue;
+            // Inputs are added first and the output last. Place the output at
+            // the bottom of the stack, closest to the station, with inputs
+            // stacked upward above it.
+            float verticalOffset = (indicators.Count - 1 - i) * verticalSpacing;
+            Color ringColor = indicators[i].input
+                ? new Color(0.22f, 0.56f, 1f, 1f)
+                : new Color(1f, 0.55f, 0.16f, 1f);
+            bool connected = IsPreviewItemConnected(station, indicators[i].item, indicators[i].input);
+            CreateSelectedItemPreview(station, indicators[i].item, verticalOffset, ringColor, connected,
+                indicators[i].input);
+        }
+    }
+
+    static void AddPickupIncomingItems(GameObject pickup,
+        List<(ItemDefinition item, bool input)> indicators)
+    {
+        ProductionManager production = ProductionManager.Instance;
+        if (pickup == null || indicators == null || production?.productionFlows == null) return;
+
+        foreach (ProductionFlowPlan flow in production.productionFlows)
+        {
+            if (flow == null) continue;
+            flow.EnsureLegacyConnections();
+            if (flow.connections == null) continue;
+            foreach (ProductionFlowConnection edge in flow.connections)
+            {
+                if (edge == null || edge.to != pickup || edge.from == null) continue;
+                ItemDefinition item = GetSelectedStationItem(edge.from);
+                if (item == null) continue;
+                bool alreadyAdded = false;
+                foreach (var existing in indicators)
+                    if (existing.item == item)
+                    {
+                        alreadyAdded = true;
+                        break;
+                    }
+                if (!alreadyAdded) indicators.Add((item, true));
+            }
+        }
     }
 
     void DrawAllStationPreviews()
@@ -1094,7 +1414,8 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
         }
     }
 
-    void CreateSelectedItemPreview(GameObject station, ItemDefinition item, float horizontalOffset)
+    void CreateSelectedItemPreview(GameObject station, ItemDefinition item, float verticalOffset,
+        Color ringColor, bool connected, bool isInput)
     {
         if (item == null || item.prefab == null || visualsRoot == null) return;
 
@@ -1102,12 +1423,17 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
         if (thumbnail == null) return;
 
         var badge = new GameObject("FlowRecipePreview_" + station.name + "_" + item.name,
-            typeof(RectTransform), typeof(Canvas));
+            typeof(RectTransform), typeof(Canvas), typeof(CanvasGroup));
+        badge.AddComponent<FlowStationRecipePreviewBadge>().station = StationNode.EnsureOn(station);
         badge.transform.SetParent(visualsRoot, false);
+        badge.GetComponent<CanvasGroup>().alpha = connected
+            && IsPreviewInIncompleteFlow(station, item, isInput) ? 0.25f : 1f;
         Canvas canvas = badge.GetComponent<Canvas>();
         canvas.renderMode = RenderMode.WorldSpace;
+        canvas.worldCamera = Camera.main;
         canvas.overrideSorting = true;
         canvas.sortingOrder = 30;
+        badge.AddComponent<UnityEngine.UI.GraphicRaycaster>();
         RectTransform badgeRect = badge.GetComponent<RectTransform>();
         badgeRect.sizeDelta = new Vector2(96f, 96f);
         badgeRect.localScale = Vector3.one * 0.006f;
@@ -1120,8 +1446,30 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
         borderRect.sizeDelta = new Vector2(96f, 96f);
         UnityEngine.UI.Image border = borderObject.GetComponent<UnityEngine.UI.Image>();
         border.sprite = GetCircleSprite();
-        border.color = new Color(0.36f, 0.78f, 0.58f, 1f);
-        border.raycastTarget = false;
+        border.color = ringColor;
+        border.raycastTarget = true;
+
+        UnityEngine.UI.Button previewButton = borderObject.AddComponent<UnityEngine.UI.Button>();
+        previewButton.targetGraphic = border;
+        previewButton.transition = UnityEngine.UI.Selectable.Transition.ColorTint;
+        UnityEngine.UI.ColorBlock buttonColors = previewButton.colors;
+        buttonColors.normalColor = Color.white;
+        buttonColors.highlightedColor = new Color(1.15f, 1.15f, 1.15f, 1f);
+        buttonColors.pressedColor = new Color(0.8f, 0.8f, 0.8f, 1f);
+        buttonColors.selectedColor = Color.white;
+        previewButton.colors = buttonColors;
+        previewButton.navigation = new UnityEngine.UI.Navigation
+        {
+            mode = UnityEngine.UI.Navigation.Mode.None
+        };
+        ItemDefinition clickedItem = item;
+        bool clickedInput = isInput;
+        previewButton.onClick.AddListener(() =>
+        {
+            InventoryUI inventoryUi = FindFirstObjectByType<InventoryUI>();
+            if (inventoryUi != null)
+                inventoryUi.PlaceRecommendedStationForPreview(clickedItem, clickedInput);
+        });
 
         var maskObject = new GameObject("CircularPreview", typeof(RectTransform),
             typeof(UnityEngine.UI.Image), typeof(UnityEngine.UI.Mask));
@@ -1132,7 +1480,7 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
         UnityEngine.UI.Image maskImage = maskObject.GetComponent<UnityEngine.UI.Image>();
         maskImage.sprite = GetCircleSprite();
         maskImage.color = ItemPreviewThumbnails.BackgroundColor;
-        maskImage.raycastTarget = false;
+        maskImage.raycastTarget = true;
         maskObject.GetComponent<UnityEngine.UI.Mask>().showMaskGraphic = true;
 
         var imageObject = new GameObject("RecipeThumbnail", typeof(RectTransform),
@@ -1148,11 +1496,347 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
         image.color = Color.white;
         image.raycastTarget = false;
 
+        GetPreviewRateValues(station, item, isInput,
+            out float requiredRate, out float predictedRate);
+        var rateObject = new GameObject("RateValue", typeof(RectTransform),
+            typeof(UnityEngine.UI.Image));
+        rateObject.transform.SetParent(badge.transform, false);
+        RectTransform rateRect = (RectTransform)rateObject.transform;
+        rateRect.anchorMin = rateRect.anchorMax = new Vector2(1f, 0.5f);
+        rateRect.pivot = new Vector2(0f, 0.5f);
+        rateRect.anchoredPosition = new Vector2(2f, 0f);
+        rateRect.sizeDelta = new Vector2(58f, 50f);
+        UnityEngine.UI.Image rateBackground = rateObject.GetComponent<UnityEngine.UI.Image>();
+        rateBackground.color = new Color(0.055f, 0.075f, 0.1f, 0.96f);
+        rateBackground.raycastTarget = false;
+
+        CreatePreviewRateNumber(rateObject.transform, "RequiredRate",
+            requiredRate.ToString("0.#"), new Color(0.38f, 0.78f, 1f, 1f), 0.68f);
+        CreatePreviewRateNumber(rateObject.transform, "PredictedRate",
+            predictedRate.ToString("0.#"), new Color(1f, 0.73f, 0.3f, 1f), 0.32f);
+
+        if (connected)
+        {
+            var checkObject = new GameObject("ConnectedCheck", typeof(RectTransform),
+                typeof(UnityEngine.UI.Image));
+            checkObject.transform.SetParent(badge.transform, false);
+            RectTransform checkRect = (RectTransform)checkObject.transform;
+            checkRect.anchorMin = checkRect.anchorMax = new Vector2(1f, 1f);
+            checkRect.pivot = new Vector2(1f, 1f);
+            checkRect.anchoredPosition = new Vector2(-2f, -2f);
+            checkRect.sizeDelta = new Vector2(40f, 40f);
+            UnityEngine.UI.Image check = checkObject.GetComponent<UnityEngine.UI.Image>();
+            check.sprite = GameIconLibrary.GetSprite(GameIconId.Checkmark);
+            check.preserveAspect = true;
+            check.color = new Color(0.35f, 1f, 0.65f, 1f);
+            check.raycastTarget = false;
+        }
+
         Bounds stationBounds = GetBounds(station);
-        Vector3 side = Camera.main != null ? Camera.main.transform.right : Vector3.right;
+        // Keep the preview stack centered over the station. Only the badge
+        // facing direction billboards toward the player.
         badgeRect.position = new Vector3(stationBounds.center.x,
-            stationBounds.max.y + 0.75f, stationBounds.center.z) + side * horizontalOffset;
+            stationBounds.max.y + 0.75f + verticalOffset, stationBounds.center.z);
         recipePreviewBadges.Add(badge.transform);
+    }
+
+    static void CreatePreviewRateNumber(Transform parent, string objectName, string value,
+        Color color, float verticalAnchor)
+    {
+        var rateTextObject = new GameObject(objectName, typeof(RectTransform),
+            typeof(TextMeshProUGUI));
+        rateTextObject.transform.SetParent(parent, false);
+        RectTransform rateTextRect = (RectTransform)rateTextObject.transform;
+        rateTextRect.anchorMin = new Vector2(0f, verticalAnchor);
+        rateTextRect.anchorMax = new Vector2(1f, verticalAnchor);
+        rateTextRect.pivot = new Vector2(0.5f, 0.5f);
+        rateTextRect.sizeDelta = new Vector2(-4f, 22f);
+        TextMeshProUGUI rateText = rateTextObject.GetComponent<TextMeshProUGUI>();
+        if (TMP_Settings.defaultFontAsset != null) rateText.font = TMP_Settings.defaultFontAsset;
+        rateText.text = value;
+        rateText.fontSize = 18f;
+        rateText.fontStyle = FontStyles.Bold;
+        rateText.color = color;
+        rateText.alignment = TextAlignmentOptions.Center;
+        rateText.textWrappingMode = TextWrappingModes.NoWrap;
+        rateText.enableAutoSizing = true;
+        rateText.fontSizeMin = 11f;
+        rateText.fontSizeMax = 18f;
+        rateText.raycastTarget = false;
+    }
+
+    static void GetPreviewRateValues(GameObject station, ItemDefinition item, bool isInput,
+        out float requiredRate, out float predictedRate)
+    {
+        requiredRate = 0f;
+        predictedRate = 0f;
+        if (station == null || item == null) return;
+
+        if (isInput)
+        {
+            if (station.GetComponent<HeatLampStation>() != null)
+            {
+                ProductionManager pickupProduction = ProductionManager.Instance;
+                requiredRate = pickupProduction != null && pickupProduction.orderConfig != null
+                    ? pickupProduction.orderConfig.GetCustomerDemandPerMinute(item) : 0f;
+                predictedRate = pickupProduction != null
+                    ? pickupProduction.GetPredictedOutputPerMinute(item) : 0f;
+                predictedRate = Mathf.Min(requiredRate, Mathf.Max(0f, predictedRate));
+                return;
+            }
+
+            requiredRate = GetPreviewInputRequirementRate(station, item);
+            ProductionManager production = ProductionManager.Instance;
+            if (production?.productionFlows == null) return;
+            foreach (ProductionFlowPlan flow in production.productionFlows)
+            {
+                if (flow == null) continue;
+                flow.EnsureLegacyConnections();
+                if (flow.connections == null) continue;
+                foreach (ProductionFlowConnection edge in flow.connections)
+                {
+                    if (edge?.from == null || edge.to != station
+                        || GetSelectedStationItem(edge.from) != item)
+                        continue;
+                    predictedRate += GetPredictedStationOutputRate(edge.from, flow);
+                }
+            }
+            requiredRate = Mathf.Max(0f, requiredRate);
+            predictedRate = Mathf.Min(requiredRate, Mathf.Max(0f, predictedRate));
+            return;
+        }
+
+        ProductionManager manager = ProductionManager.Instance;
+        if (manager == null) return;
+        requiredRate = GetRequiredOutputRate(station, item, manager);
+
+        StationNode outputNode = station.GetComponent<StationNode>();
+        if (outputNode == null) outputNode = StationNode.EnsureOn(station);
+        if (outputNode != null)
+        {
+            outputNode.EnsureIoDefaults();
+            float configuredOutput = Mathf.Max(0f, outputNode.outputAmountPerMinute);
+            if (manager.productionFlows == null) return;
+            foreach (ProductionFlowPlan flow in manager.productionFlows)
+            {
+                if (flow == null || flow.stations == null || !flow.stations.Contains(station)) continue;
+                flow.EnsureLegacyConnections();
+                predictedRate = Mathf.Max(predictedRate,
+                    GetPredictedStationOutputRate(station, flow, configuredOutput));
+            }
+        }
+
+        requiredRate = Mathf.Max(0f, requiredRate);
+        predictedRate = Mathf.Min(requiredRate, Mathf.Max(0f, predictedRate));
+    }
+
+    static float GetRequiredOutputRate(GameObject source, ItemDefinition item,
+        ProductionManager manager)
+    {
+        if (source == null || item == null || manager == null) return 0f;
+        float menuDemand = manager.orderConfig != null
+            ? manager.orderConfig.GetCustomerDemandPerMinute(item) : 0f;
+        if (menuDemand > 0.01f) return menuDemand;
+
+        float connectedNeed = 0f;
+        var countedConsumers = new HashSet<GameObject>();
+        if (manager.productionFlows != null)
+        {
+            foreach (ProductionFlowPlan flow in manager.productionFlows)
+            {
+                if (flow == null) continue;
+                flow.EnsureLegacyConnections();
+                if (flow.connections == null) continue;
+
+                var visited = new HashSet<GameObject> { source };
+                var pending = new Queue<GameObject>();
+                pending.Enqueue(source);
+                while (pending.Count > 0)
+                {
+                    GameObject current = pending.Dequeue();
+                    foreach (ProductionFlowConnection edge in flow.connections)
+                    {
+                        if (edge == null || edge.from != current || edge.to == null
+                            || edge.to.GetComponent<HeatLampStation>() != null)
+                            continue;
+                        if (countedConsumers.Add(edge.to))
+                            connectedNeed += GetPreviewInputRequirementRate(edge.to, item);
+                        if (visited.Add(edge.to)) pending.Enqueue(edge.to);
+                    }
+                }
+            }
+        }
+
+        if (connectedNeed > 0.01f) return connectedNeed;
+
+        // Still show recipe need when the source has not been linked yet. This
+        // makes the demand visible while players are planning the flow itself.
+        float configuredNeed = 0f;
+        StationNode[] stations = FindObjectsByType<StationNode>(
+            FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+        foreach (StationNode station in stations)
+        {
+            if (station == null || station.gameObject == source) continue;
+            configuredNeed += GetPreviewInputRequirementRate(station.gameObject, item);
+        }
+        return configuredNeed;
+    }
+
+    static float GetPreviewInputRequirementRate(GameObject station, ItemDefinition item)
+    {
+        if (station == null || item == null) return 0f;
+        StationNode node = station.GetComponent<StationNode>();
+        if (node == null) node = StationNode.EnsureOn(station);
+        if (node == null) return 0f;
+        node.EnsureIoDefaults();
+        float outputRate = Mathf.Max(0f, node.outputAmountPerMinute);
+
+        AssemblyStation assembly = station.GetComponent<AssemblyStation>();
+        if (assembly != null)
+        {
+            AssemblyRecipeDefinition recipe = assembly.GetSelectedRecipe();
+            if (recipe == null) return 0f;
+            int amount = 0;
+            if (recipe.RequiresProcessedInput && recipe.processedInput == item)
+                amount += Mathf.Max(1, recipe.processedInputAmount);
+            if (recipe.pantryInput == item)
+                amount += Mathf.Max(1, recipe.pantryInputAmount);
+            if (assembly.IsMk2 && recipe.thirdInput == item)
+                amount += Mathf.Max(1, recipe.thirdInputAmount);
+            return outputRate * amount;
+        }
+
+        GrillStation grill = station.GetComponent<GrillStation>();
+        if (grill != null)
+        {
+            bool primary = grill.GetSelectedInput() == item;
+            bool secondary = grill.GetSelectedSecondaryInput() == item;
+            return outputRate * ((primary ? 1 : 0) + (secondary ? 1 : 0));
+        }
+
+        FryerStation fryer = station.GetComponent<FryerStation>();
+        if (fryer != null) return fryer.GetSelectedInput() == item ? outputRate : 0f;
+
+        CuttingStation cutting = station.GetComponent<CuttingStation>();
+        if (cutting != null)
+            return cutting.GetSelectedRecipe()?.input == item ? outputRate : 0f;
+
+        return 0f;
+    }
+
+    static float GetPredictedStationOutputRate(GameObject station, ProductionFlowPlan flow,
+        float configuredOutput = -1f)
+    {
+        if (station == null || flow == null) return 0f;
+        StationNode node = station.GetComponent<StationNode>();
+        if (node == null) node = StationNode.EnsureOn(station);
+        if (node == null) return 0f;
+        node.EnsureIoDefaults();
+        if (configuredOutput < 0f) configuredOutput = node.outputAmountPerMinute;
+        WorkflowAnalysis.FlowLayoutMetrics metrics = WorkflowAnalysis.AnalyzeFlowLayout(flow);
+        if (metrics.stationCapacityPerMinute <= 0.01f) return 0f;
+        float predictedShare = Mathf.Clamp01(
+            metrics.effectiveOutputPerMinute / metrics.stationCapacityPerMinute);
+        return Mathf.Max(0f, configuredOutput) * predictedShare;
+    }
+
+    static void AddMissingStationInputs(GameObject station,
+        List<(ItemDefinition item, bool input)> indicators)
+    {
+        if (station == null || indicators == null) return;
+
+        AssemblyStation assembly = station.GetComponent<AssemblyStation>();
+        if (assembly != null)
+        {
+            AssemblyRecipeDefinition recipe = assembly.GetSelectedRecipe();
+            if (recipe == null) return;
+            if (recipe.RequiresProcessedInput)
+                AddMissingInput(indicators, recipe.processedInput,
+                    Mathf.Max(1, recipe.processedInputAmount), assembly.GetHeldInputCount(recipe.processedInput));
+            AddMissingInput(indicators, recipe.pantryInput,
+                Mathf.Max(1, recipe.pantryInputAmount), assembly.GetHeldInputCount(recipe.pantryInput));
+            AddMissingInput(indicators, recipe.thirdInput,
+                Mathf.Max(1, recipe.thirdInputAmount), assembly.GetHeldInputCount(recipe.thirdInput));
+            return;
+        }
+
+        GrillStation grill = station.GetComponent<GrillStation>();
+        if (grill != null)
+        {
+            AddMissingInput(indicators, grill.GetSelectedInput(), 1,
+                grill.GetHeldInputCount(grill.GetSelectedInput()));
+            ItemDefinition secondary = grill.GetSelectedSecondaryInput();
+            AddMissingInput(indicators, secondary, 1, grill.GetHeldInputCount(secondary));
+            return;
+        }
+
+        CuttingStation cutting = station.GetComponent<CuttingStation>();
+        if (cutting != null)
+        {
+            CuttingRecipeDefinition recipe = cutting.GetSelectedRecipe();
+            if (recipe != null)
+                AddMissingInput(indicators, recipe.input, 1, cutting.GetHeldInputCount(recipe.input));
+            return;
+        }
+
+        FryerStation fryer = station.GetComponent<FryerStation>();
+        if (fryer != null)
+            AddMissingInput(indicators, fryer.GetSelectedInput(), 1,
+                fryer.GetHeldInputCount(fryer.GetSelectedInput()));
+    }
+
+    static void AddMissingInput(List<(ItemDefinition item, bool input)> indicators,
+        ItemDefinition item, int required, int held)
+    {
+        if (item == null || held >= required) return;
+        for (int i = 0; i < indicators.Count; i++)
+            if (indicators[i].input && indicators[i].item == item) return;
+        indicators.Add((item, true));
+    }
+
+    static bool IsPreviewItemConnected(GameObject station, ItemDefinition item, bool input)
+    {
+        ProductionManager production = ProductionManager.Instance;
+        if (station == null || item == null || production?.productionFlows == null) return false;
+
+        foreach (ProductionFlowPlan flow in production.productionFlows)
+        {
+            if (flow == null) continue;
+            flow.EnsureLegacyConnections();
+            if (flow.connections == null) continue;
+            foreach (ProductionFlowConnection edge in flow.connections)
+            {
+                if (edge?.from == null || edge.to == null) continue;
+                if (input && edge.to == station && GetSelectedStationItem(edge.from) == item
+                    && StationRequiresInput(station, item))
+                    return true;
+                if (!input && edge.from == station
+                    && (edge.to.GetComponent<HeatLampStation>() != null
+                        || StationRequiresInput(edge.to, item)))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    static bool StationRequiresInput(GameObject station, ItemDefinition item)
+    {
+        if (station == null || item == null) return false;
+        if (station.GetComponent<HeatLampStation>() != null) return true;
+        AssemblyStation assembly = station.GetComponent<AssemblyStation>();
+        if (assembly != null)
+        {
+            AssemblyRecipeDefinition recipe = assembly.GetSelectedRecipe();
+            return recipe != null && ((recipe.RequiresProcessedInput && recipe.processedInput == item)
+                || recipe.pantryInput == item || recipe.thirdInput == item);
+        }
+        GrillStation grill = station.GetComponent<GrillStation>();
+        if (grill != null)
+            return grill.GetSelectedInput() == item || grill.GetSelectedSecondaryInput() == item;
+        CuttingStation cutting = station.GetComponent<CuttingStation>();
+        if (cutting != null) return cutting.GetSelectedRecipe()?.input == item;
+        FryerStation fryer = station.GetComponent<FryerStation>();
+        return fryer != null && fryer.GetSelectedInput() == item;
     }
 
     void FaceRecipePreviewsTowardCamera()
@@ -1298,6 +1982,7 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
     {
         for (int i = 0; i < activeLineCount; i++) lines[i].enabled = false;
         activeLineCount = 0;
+        flowConnectionHitTargets.Clear();
         backgroundSegments.Clear();
         recipePreviewBadges.Clear();
         tutorialStartLabel = null;
@@ -1312,6 +1997,59 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
             child.gameObject.SetActive(false);
             Destroy(child.gameObject);
         }
+    }
+
+    void RegisterFlowConnectionHitTarget(ProductionFlowPlan flow,
+        ProductionFlowConnection connection, List<Vector3> points)
+    {
+        if (flow == null || connection == null || points == null || points.Count < 2) return;
+        flowConnectionHitTargets.Add(new FlowConnectionHitTarget
+        {
+            flow = flow,
+            from = connection.from,
+            to = connection.to,
+            points = points.ToArray()
+        });
+    }
+
+    public bool TryGetFlowConnectionAtScreenPoint(Vector2 screenPoint, float maxDistancePixels,
+        out ProductionFlowPlan flow, out GameObject from, out GameObject to)
+    {
+        flow = null;
+        from = null;
+        to = null;
+        Camera cam = Camera.main;
+        if (cam == null) return false;
+        float closest = maxDistancePixels;
+        for (int i = 0; i < flowConnectionHitTargets.Count; i++)
+        {
+            FlowConnectionHitTarget target = flowConnectionHitTargets[i];
+            if (target == null || target.flow == null || target.from == null || target.to == null
+                || target.points == null || target.points.Length < 2) continue;
+            for (int pointIndex = 1; pointIndex < target.points.Length; pointIndex++)
+            {
+                Vector3 a = cam.WorldToScreenPoint(target.points[pointIndex - 1]);
+                Vector3 b = cam.WorldToScreenPoint(target.points[pointIndex]);
+                if (a.z <= 0f || b.z <= 0f) continue;
+                float distance = DistanceToSegment(screenPoint, a, b);
+                if (distance >= closest) continue;
+                closest = distance;
+                flow = target.flow;
+                from = target.from;
+                to = target.to;
+            }
+        }
+        return flow != null;
+    }
+
+    static float DistanceToSegment(Vector2 point, Vector3 a, Vector3 b)
+    {
+        Vector2 start = new Vector2(a.x, a.y);
+        Vector2 delta = new Vector2(b.x - a.x, b.y - a.y);
+        float lengthSquared = delta.sqrMagnitude;
+        if (lengthSquared < 0.001f) return Vector2.Distance(point, start);
+        float t = Mathf.Clamp01(Vector2.Dot(point - start, delta) / lengthSquared);
+        return Vector2.Distance(point, start + delta * t);
     }
 
     static void DestroyMaterial(Material material)

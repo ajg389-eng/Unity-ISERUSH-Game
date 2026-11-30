@@ -4496,7 +4496,7 @@ public class OnboardingTutorial : MonoBehaviour
         string[] pages =
         {
             "<b>Workers</b> is the staff view. It lists your employees and lets you hire and assign them. Start by checking the flow and workers sections.",
-            "<b>Production Flows</b> are saved station routes. The flow tabs select which route you are viewing; the selected flow determines the steps workers can follow.",
+            "<b>Production Flows</b> are connected station routes. Drag between stations in the kitchen to create or extend a flow; select its tab to review output and staffing.",
             "Worker cards show each employee's role, pay, and assignment. Assign qualified workers to a flow so they can work its stations.",
             "Now click the highlighted <b>Supply</b> tab to review stock and ingredient planning.",
             "<b>Supply</b> shows ingredient stock, demand forecasts, and ordering controls. Use it to plan deliveries so production has the ingredients it needs."
@@ -4510,8 +4510,8 @@ public class OnboardingTutorial : MonoBehaviour
         if (businessTutorialFlow == null)
         {
             SetTutorialBodyText(businessFlowOverviewStage == 0
-                ? "The burger route has no links to show. Click <b>Next</b> to see where flows are created."
-                : "<b>+ New Flow</b> in <b>Workers</b> is where you can experiment later. Click <b>Next</b> to continue.");
+                ? "The burger route has no links to show. Click <b>Next</b> to see how stations connect into a flow."
+                : "Connect stations directly in the kitchen. Select a flow tab to review its staffing and output. Click <b>Next</b> to continue.");
             return;
         }
 
@@ -4544,7 +4544,7 @@ public class OnboardingTutorial : MonoBehaviour
             return;
         }
 
-        SetTutorialBodyText("The full route is now visible. Use <b>Workers → + New Flow</b> when you're ready to experiment. Click <b>Next</b> to continue.");
+        SetTutorialBodyText("The full route is now visible. Drag between stations to create or extend a flow. Click a flow line to remove that connection. Click <b>Next</b> to continue.");
     }
 
     void BeginBusinessFlowWalkthrough()

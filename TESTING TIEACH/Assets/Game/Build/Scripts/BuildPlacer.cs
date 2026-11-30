@@ -19,6 +19,8 @@ public class BuildPlacer : MonoBehaviour
     public TextMeshProUGUI placementHintText; // "LMB place | ESC cancel"
 
     private ItemDefinition placingItem;
+    ItemDefinition recommendedRecipeOutput;
+    ItemDefinition recommendedSupplyItem;
     private GameObject ghost;
     /// <summary>0, 1, 2, 3 = 0�, 90�, 180�, 270� around Y. Used while placing.</summary>
     private int placementRotation;
@@ -170,8 +172,18 @@ public class BuildPlacer : MonoBehaviour
         if (WallPhotoDrag.InputClaimed) return;
         if (!modeManager || !grid || !inventory) return;
 
-        // Only allow placement in Build mode
-        if (modeManager.CurrentMode != GameModeManager.Mode.Build)
+        // Flow editing captures world clicks for station-to-station links.
+        // Do not let the unified Kitchen workspace's build input start or
+        // continue a placement/move gesture at the same time.
+        if (ManagementModeController.Instance != null
+            && ManagementModeController.Instance.IsCapturingFlow)
+            return;
+
+        // The Kitchen Stations tab combines Build mode placement with Manage
+        // mode station inspection. The management controller owns ordinary
+        // station selection there; this controller owns placement and moving.
+        bool unifiedStationWorkspace = MainHudTabs.IsKitchenWorkspaceOpen;
+        if (modeManager.CurrentMode != GameModeManager.Mode.Build && !unifiedStationWorkspace)
         {
             CancelPlacement();
             CancelDrag();
@@ -187,7 +199,7 @@ public class BuildPlacer : MonoBehaviour
             if (!UIInputFocusGuard.IsPointerOverBlockingPanel
                 && !(actionBar != null && actionBar.IsPointerOver)
                 && !(postTutorialActionMenu != null && postTutorialActionMenu.IsPointerOver)
-                && Input.GetMouseButtonDown(0))
+                && Input.GetMouseButtonDown(0) && !unifiedStationWorkspace)
                 TrySelectStation();
             return;
         }
@@ -323,7 +335,7 @@ public class BuildPlacer : MonoBehaviour
         // ---- Placing new item from inventory ----
         if (!IsPlacing)
         {
-            if (Input.GetMouseButtonDown(0))
+            if (Input.GetMouseButtonDown(0) && !unifiedStationWorkspace)
                 TrySelectStation();
             return;
         }
@@ -415,6 +427,8 @@ public class BuildPlacer : MonoBehaviour
 
     public void BeginPlacement(ItemDefinition item)
     {
+        recommendedRecipeOutput = null;
+        recommendedSupplyItem = null;
         if (GameTimeManager.Instance != null && GameTimeManager.Instance.IsShiftInProgress) return;
         if (item == null || item.prefab == null) return;
         bool shakeStationLocked = item.IsTieredStation && item.stationFamily == "Shake Station"
@@ -462,6 +476,15 @@ public class BuildPlacer : MonoBehaviour
         Sfx.Play(SfxId.BuildPickup);
     }
 
+    public void BeginRecommendedPlacement(ItemDefinition item, ItemDefinition recipeOutput,
+        ItemDefinition supplyItem)
+    {
+        BeginPlacement(item);
+        if (!IsPlacing || placingItem != item) return;
+        recommendedRecipeOutput = recipeOutput;
+        recommendedSupplyItem = supplyItem;
+    }
+
     static int GetInitialPlacementRotation(ItemDefinition item)
     {
         // Keep mounting directions for counters and doors. Floor stations start
@@ -476,6 +499,8 @@ public class BuildPlacer : MonoBehaviour
     public void CancelPlacement()
     {
         placingItem = null;
+        recommendedRecipeOutput = null;
+        recommendedSupplyItem = null;
         hasDoorPreviewWallLocation = false;
 
         if (ghost)
@@ -855,6 +880,7 @@ public class BuildPlacer : MonoBehaviour
         placed.transform.rotation = Quaternion.Euler(
             placingItem.placementEuler + Vector3.up * (placementRotation * 90f));
         ConfigurePlacedObject(placed, placingItem);
+        ApplyRecommendedStationSetup(placed, placingItem);
         Vector3 position = surface.GetSlotWorldCenter(slot);
         placed.transform.position = position;
         position.y = GetYOnFloor(placed, grid != null ? grid.Origin.y : position.y);
@@ -1023,6 +1049,58 @@ public class BuildPlacer : MonoBehaviour
         Sfx.Play(SfxId.UiClick);
     }
 
+    public void SelectStationForUnifiedWorkspace(GameObject station)
+    {
+        if (!MainHudTabs.IsKitchenWorkspaceOpen || IsDragging || IsPlacing) return;
+        if (station == null)
+        {
+            ClearStationSelection();
+            lastEditClickId = 0;
+            return;
+        }
+
+        PlacedBuildItem placedMarker = station.GetComponentInParent<PlacedBuildItem>();
+        if (placedMarker != null)
+            station = placedMarker.gameObject;
+
+        bool additive = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)
+            || Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+        int targetId = station.GetInstanceID();
+        float clickTime = Time.unscaledTime;
+        bool doubleClick = !additive && targetId == lastEditClickId
+            && clickTime - lastEditClickTime <= EditDoubleClickSeconds;
+        lastEditClickId = additive || doubleClick ? 0 : targetId;
+        lastEditClickTime = clickTime;
+
+        if (doubleClick)
+        {
+            if (!selectedObjects.Contains(station))
+            {
+                ClearStationSelection();
+                selectedObjects.Add(station);
+                StationSelectionHighlight.EnsureOn(station)?.SetSelected(true);
+            }
+            BeginMoveSelected();
+            return;
+        }
+
+        if (selectedObjects.Contains(station))
+        {
+            if (additive)
+                RemoveFromSelection(station);
+            else
+                actionBar?.Refresh();
+            postTutorialActionMenu?.Refresh();
+            return;
+        }
+
+        if (!additive) ClearStationSelection();
+        selectedObjects.Add(station);
+        StationSelectionHighlight.EnsureOn(station)?.SetSelected(true);
+        actionBar?.Refresh();
+        postTutorialActionMenu?.Refresh();
+    }
+
     GameObject GetStationUnderPointer()
     {
         if (Camera.main == null) return null;
@@ -1057,14 +1135,17 @@ public class BuildPlacer : MonoBehaviour
             if (groundPickup != null) return groundPickup.gameObject;
             CounterMountedItem mounted = hit.collider.GetComponentInParent<CounterMountedItem>();
             if (mounted != null) return mounted.gameObject;
+            if (IsInteractionHighlightCollider(hit.collider))
+                continue;
             BuildFootprint footprint = hit.collider.GetComponentInParent<BuildFootprint>();
-            if (footprint != null && footprint.gameObject != ghost) return footprint.gameObject;
+            StationNode stationOnHit = hit.collider.GetComponentInParent<StationNode>();
+            if (footprint != null && footprint.gameObject != ghost && stationOnHit == null)
+                return footprint.gameObject;
 
-            StationNode station = hit.collider.GetComponentInParent<StationNode>();
-            if (station != null)
+            if (stationOnHit != null)
             {
-                PlacedBuildItem marker = station.GetComponentInParent<PlacedBuildItem>();
-                return marker != null ? marker.gameObject : station.gameObject;
+                PlacedBuildItem marker = stationOnHit.GetComponentInParent<PlacedBuildItem>();
+                return marker != null ? marker.gameObject : stationOnHit.gameObject;
             }
 
             PlacedBuildItem placed = hit.collider.GetComponentInParent<PlacedBuildItem>();
@@ -1073,8 +1154,31 @@ public class BuildPlacer : MonoBehaviour
                 return placed.gameObject;
         }
 
-        // Tall or offset models can be hard to click directly. Resolve a click on
-        // any occupied floor tile back to the station whose footprint contains it.
+        // Keep fallback selection on the visible station model. Do not resolve
+        // worker stand tiles or the station footprint back to the station, since
+        // the green interaction highlights are guidance only, not click targets.
+        StationNode nearestStation = null;
+        float nearestDistance = float.MaxValue;
+        StationNode[] stations = FindObjectsByType<StationNode>(
+            FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+        foreach (StationNode station in stations)
+        {
+            if (station == null || !station.gameObject.activeInHierarchy
+                || !TryGetStationModelBounds(station, out Bounds bounds)
+                || !bounds.IntersectRay(ray, out float distance))
+                continue;
+            if (distance >= nearestDistance) continue;
+            nearestStation = station;
+            nearestDistance = distance;
+        }
+        if (nearestStation != null)
+        {
+            PlacedBuildItem marker = nearestStation.GetComponentInParent<PlacedBuildItem>();
+            return marker != null ? marker.gameObject : nearestStation.gameObject;
+        }
+
+        // Preserve footprint targeting for non-station build objects, which do
+        // not have a dedicated model collider on every prefab.
         if (TryGetFloorAimPoint(out Vector3 aim) && grid.WorldToCell(aim, out int cellX, out int cellY))
         {
             PlacedBuildItem[] placedItems = FindObjectsByType<PlacedBuildItem>(
@@ -1084,6 +1188,7 @@ public class BuildPlacer : MonoBehaviour
                 if (placed == null || placed.gameObject == ghost || placed.itemDefinition == null
                     || placed.itemDefinition.placementSurface != ItemDefinition.PlacementSurface.Floor)
                     continue;
+                if (FindStationOnBuildObject(placed.gameObject) != null) continue;
                 BuildFootprint footprint = placed.GetComponent<BuildFootprint>();
                 if (footprint == null)
                 {
@@ -1099,11 +1204,59 @@ public class BuildPlacer : MonoBehaviour
             foreach (BuildFootprint footprint in footprints)
             {
                 if (footprint == null || footprint.gameObject == ghost) continue;
+                if (FindStationOnBuildObject(footprint.gameObject) != null) continue;
                 if (FootprintContainsCell(footprint.gameObject, footprint, cellX, cellY))
                     return footprint.gameObject;
             }
         }
         return null;
+    }
+
+    static StationNode FindStationOnBuildObject(GameObject root)
+    {
+        if (root == null) return null;
+        StationNode node = root.GetComponent<StationNode>()
+            ?? root.GetComponentInChildren<StationNode>(true);
+        if (node != null) return node;
+        Component station = root.GetComponentInChildren<FreezerStation>(true);
+        if (station == null) station = root.GetComponentInChildren<GrillStation>(true);
+        if (station == null) station = root.GetComponentInChildren<PantryStation>(true);
+        if (station == null) station = root.GetComponentInChildren<AssemblyStation>(true);
+        if (station == null) station = root.GetComponentInChildren<CuttingStation>(true);
+        if (station == null) station = root.GetComponentInChildren<FryerStation>(true);
+        if (station == null) station = root.GetComponentInChildren<DrinkStation>(true);
+        if (station == null) station = root.GetComponentInChildren<HeatLampStation>(true);
+        if (station == null) station = root.GetComponentInChildren<Register>(true);
+        return station != null ? StationNode.EnsureOn(station.gameObject) : null;
+    }
+
+    static bool IsInteractionHighlightCollider(Collider collider)
+    {
+        if (collider == null) return false;
+        StationInteractionTiles tiles = collider.GetComponentInParent<StationInteractionTiles>();
+        Transform highlight = tiles != null && tiles.buildModeHighlight != null
+            ? tiles.buildModeHighlight.transform : null;
+        return highlight != null
+            && (collider.transform == highlight || collider.transform.IsChildOf(highlight));
+    }
+
+    static bool TryGetStationModelBounds(StationNode station, out Bounds bounds)
+    {
+        bounds = new Bounds();
+        if (station == null) return false;
+        Transform highlight = station.GetComponent<StationInteractionTiles>()?.buildModeHighlight?.transform;
+        bool found = false;
+        foreach (Renderer renderer in station.GetComponentsInChildren<Renderer>(true))
+        {
+            if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy
+                || renderer is LineRenderer || renderer.GetComponentInParent<Canvas>() != null
+                || renderer.gameObject.name.EndsWith("_Rim")
+                || (highlight != null && (renderer.transform == highlight || renderer.transform.IsChildOf(highlight))))
+                continue;
+            if (!found) { bounds = renderer.bounds; found = true; }
+            else bounds.Encapsulate(renderer.bounds);
+        }
+        return found;
     }
 
     /// <summary>Resolve the same placed object Build mode targets under the pointer.</summary>
@@ -1892,6 +2045,7 @@ public class BuildPlacer : MonoBehaviour
         placed.transform.localScale = GetPlacementScale(placingItem);
         placed.transform.rotation = Quaternion.Euler(placingItem.placementEuler + Vector3.up * (placementRotation * 90f));
         ConfigurePlacedObject(placed, placingItem);
+        ApplyRecommendedStationSetup(placed, placingItem);
         Vector3 pos = grid.GetFootprintCenter(x, y, sizeX, sizeY);
         placed.transform.position = pos;
         pos.y = GetYOnFloor(placed, grid.Origin.y);
@@ -2410,6 +2564,7 @@ public class BuildPlacer : MonoBehaviour
 
         GameObject placed = Instantiate(placingItem.prefab);
         ConfigurePlacedObject(placed, placingItem);
+        ApplyRecommendedStationSetup(placed, placingItem);
         var mounted = placed.GetComponent<CounterMountedItem>();
         if (mounted == null) mounted = placed.AddComponent<CounterMountedItem>();
         mounted.itemDefinition = placingItem;
@@ -2820,6 +2975,89 @@ public class BuildPlacer : MonoBehaviour
         return true;
     }
 
+    void ApplyRecommendedStationSetup(GameObject placed, ItemDefinition item)
+    {
+        if (placed == null || item == null || item != placingItem
+            || (recommendedRecipeOutput == null && recommendedSupplyItem == null)) return;
+
+        bool configured = false;
+        if (recommendedSupplyItem != null)
+        {
+            PantryStation pantry = placed.GetComponentInChildren<PantryStation>(true);
+            if (pantry != null)
+            {
+                pantry.SetStoredItem(recommendedSupplyItem);
+                configured = true;
+            }
+            FreezerStation freezer = placed.GetComponentInChildren<FreezerStation>(true);
+            if (freezer != null)
+            {
+                freezer.SetStoredItem(recommendedSupplyItem);
+                configured = true;
+            }
+        }
+
+        if (recommendedRecipeOutput != null)
+        {
+            CustomerOrderConfig config = ProductionManager.Instance != null
+                ? ProductionManager.Instance.orderConfig : null;
+            if (config != null)
+            {
+                AssemblyStation assembly = placed.GetComponentInChildren<AssemblyStation>(true);
+                if (assembly != null)
+                {
+                    AssemblyRecipeDefinition recipe = config.GetAssemblyRecipe(recommendedRecipeOutput);
+                    if (recipe != null)
+                    {
+                        assembly.SetRecipe(recipe);
+                        configured = true;
+                    }
+                }
+
+                GrillStation grill = placed.GetComponentInChildren<GrillStation>(true);
+                if (grill != null)
+                {
+                    StationProcessingRecipeDefinition recipe = config.GetGrillRecipe(recommendedRecipeOutput);
+                    if (recipe != null)
+                    {
+                        grill.SetRecipeOutput(recommendedRecipeOutput);
+                        configured = true;
+                    }
+                }
+
+                FryerStation fryer = placed.GetComponentInChildren<FryerStation>(true);
+                if (fryer != null)
+                {
+                    StationProcessingRecipeDefinition recipe = config.GetFryerRecipe(recommendedRecipeOutput);
+                    if (recipe != null)
+                    {
+                        fryer.SetRecipeOutput(recommendedRecipeOutput);
+                        configured = true;
+                    }
+                }
+
+                CuttingStation cutting = placed.GetComponentInChildren<CuttingStation>(true);
+                if (cutting != null)
+                {
+                    CuttingRecipeDefinition recipe = config.GetCuttingRecipe(recommendedRecipeOutput);
+                    if (recipe != null)
+                    {
+                        cutting.SetRecipe(recipe);
+                        configured = true;
+                    }
+                }
+            }
+        }
+
+        // Consume the recommendation once its matching station is placed. If a
+        // recipe is no longer available, avoid accidentally applying it later.
+        if (configured || item == placingItem)
+        {
+            recommendedRecipeOutput = null;
+            recommendedSupplyItem = null;
+        }
+    }
+
     public static void ConfigurePlacedObject(GameObject placed, ItemDefinition item)
     {
         if (placed == null || item == null) return;
@@ -3021,7 +3259,8 @@ public sealed class BuildStationActionBar : MonoBehaviour
     {
         FitToCanvasWidth();
         bool buildMode = !OnboardingTutorial.IsComplete && placer != null && placer.modeManager != null
-            && placer.modeManager.CurrentMode == GameModeManager.Mode.Build;
+            && (placer.modeManager.CurrentMode == GameModeManager.Mode.Build
+                || MainHudTabs.IsKitchenWorkspaceOpen);
         if (canvasGroup == null)
         {
             canvasGroup = GetComponent<CanvasGroup>();
@@ -3045,7 +3284,8 @@ public sealed class BuildStationActionBar : MonoBehaviour
     bool ShouldBeVisible()
     {
         return !OnboardingTutorial.IsComplete && placer != null && placer.modeManager != null
-            && placer.modeManager.CurrentMode == GameModeManager.Mode.Build;
+            && (placer.modeManager.CurrentMode == GameModeManager.Mode.Build
+                || MainHudTabs.IsKitchenWorkspaceOpen);
     }
 
     void SetVisible(bool visible)

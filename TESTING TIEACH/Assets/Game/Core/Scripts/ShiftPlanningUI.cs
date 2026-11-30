@@ -18,7 +18,8 @@ public sealed class ShiftPlanningUI : MonoBehaviour
     const float DemandRateColumnWidth = 74f;
     const float PredictedRateColumnWidth = 98f;
     const float ShiftTotalColumnWidth = 62f;
-    const float LivePanelWidth = 470f;
+    const float DemandItemNameColumnWidth = 170f;
+    const float LivePanelWidth = 520f;
     const float CompactLivePanelWidth = 360f;
 
     [System.Serializable]
@@ -91,6 +92,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         public GameObject root;
         public ItemDefinition item;
         public RawImage preview;
+        public Image pickupDemandMetCheck;
         public TextMeshProUGUI itemName;
         public TextMeshProUGUI rate;
         public TextMeshProUGUI predictedRate;
@@ -787,13 +789,13 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         liveCollapseLabel = collapseButton.GetComponentInChildren<TextMeshProUGUI>();
         collapseButton.onClick.AddListener(() => SetLivePanelCollapsed(!livePanelCollapsed));
         liveStatsText = CreateText(livePanelRoot.transform, "KitchenProductionSummary",
-            "Kitchen output: 0 items/min  |  Demand covered: 0%", 17f,
-            FontStyles.Normal, 46f, GameUITheme.TextPrimary);
+            "OUTPUT  0/min     DEMAND  0%\nORDERS  0/min     AVG WAIT  0s", 16f,
+            FontStyles.Normal, 48f, GameUITheme.TextPrimary);
         liveStatsText.alignment = TextAlignmentOptions.TopLeft;
         liveStatsText.textWrappingMode = TextWrappingModes.Normal;
         liveItemRatesText = CreateText(livePanelRoot.transform, "ItemProductionRates",
-            "Delivered to pickup: preparing...", 16f,
-            FontStyles.Normal, 44f, Color.white);
+            "PICKUP / MIN  (DELIVERED / DEMAND)\nPreparing...", 15f,
+            FontStyles.Normal, 52f, Color.white);
         liveItemRatesText.alignment = TextAlignmentOptions.TopLeft;
         liveItemRatesText.textWrappingMode = TextWrappingModes.Normal;
         liveDiagnosisText = CreateText(livePanelRoot.transform, "LiveDiagnosis", "Checking station activity...", 16f,
@@ -807,7 +809,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
     {
         GameObject row = CreateDemandColumnRow(parent, "DemandColumnHeader", DemandHeaderHeight);
         CreateDemandSpacer(row.transform, "PreviewHeaderSpacer", 44f);
-        CreateDemandCell(row.transform, "ItemHeader", "ITEMS TO SERVE", 0f, true,
+        CreateDemandCell(row.transform, "ItemHeader", "ITEMS TO SERVE", DemandItemNameColumnWidth, false,
             DemandHeaderFontSize, TextAlignmentOptions.MidlineLeft, Color.white);
         CreateDemandCell(row.transform, "RateHeader", "DEMAND\n/MIN", DemandRateColumnWidth, false,
             DemandHeaderFontSize, TextAlignmentOptions.MidlineRight, Color.white);
@@ -880,6 +882,21 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         previewButton.targetGraphic = frameImage;
         GameUITheme.ApplyButton(previewButton);
 
+        var checkObject = new GameObject("PickupDemandMetCheck", typeof(RectTransform),
+            typeof(Image));
+        checkObject.transform.SetParent(previewFrame.transform, false);
+        RectTransform checkRect = (RectTransform)checkObject.transform;
+        checkRect.anchorMin = checkRect.anchorMax = new Vector2(1f, 1f);
+        checkRect.pivot = new Vector2(1f, 1f);
+        checkRect.anchoredPosition = new Vector2(-1f, -1f);
+        checkRect.sizeDelta = new Vector2(18f, 18f);
+        Image pickupCheck = checkObject.GetComponent<Image>();
+        pickupCheck.sprite = GameIconLibrary.GetSprite(GameIconId.Checkmark);
+        pickupCheck.preserveAspect = true;
+        pickupCheck.color = new Color(0.35f, 1f, 0.65f, 1f);
+        pickupCheck.raycastTarget = false;
+        pickupCheck.gameObject.SetActive(false);
+
         var previewObject = new GameObject("ItemPreview", typeof(RectTransform), typeof(RawImage));
         previewObject.transform.SetParent(previewFrame.transform, false);
         RectTransform previewRect = (RectTransform)previewObject.transform;
@@ -890,12 +907,15 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         RawImage preview = previewObject.GetComponent<RawImage>();
         preview.color = Color.white;
         preview.raycastTarget = false;
+        pickupCheck.transform.SetAsLastSibling();
 
         DemandRow row = new DemandRow
         {
             root = rowRoot,
             preview = preview,
-            itemName = CreateDemandCell(rowRoot.transform, "ItemName", string.Empty, 0f, true,
+            pickupDemandMetCheck = pickupCheck,
+            itemName = CreateDemandCell(rowRoot.transform, "ItemName", string.Empty,
+                DemandItemNameColumnWidth, false,
                 19f, TextAlignmentOptions.MidlineLeft, GameUITheme.TextPrimary),
             rate = CreateDemandCell(rowRoot.transform, "Rate", string.Empty, DemandRateColumnWidth, false,
                 15f, TextAlignmentOptions.MidlineRight, GameUITheme.TextPrimary),
@@ -1063,9 +1083,8 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         bool canEdit = !fixedMenu && !OnboardingTutorial.IsActive;
         editMenuButton.gameObject.SetActive(canEdit);
         editingMenu &= canEdit;
-        planIntro.text = fixedMenu
-            ? "Your milestone sets the menu. Check demand and update your flows in Kitchen → Workers."
-            : "Choose what to serve, review demand, and tune the kitchen before starting the shift.";
+        planIntro.text = "Choose what to serve, review demand, and tune the kitchen before starting the shift.";
+        planIntro.gameObject.SetActive(!fixedMenu);
         editMenuLabel.text = editingMenu ? "Done Editing" : "Edit Menu";
         shiftTotalHeader.text = editingMenu ? "MENU" : "SHIFT\nTOTAL";
         lastPlanDemandRevision = config.DemandScheduleRevision;
@@ -1127,6 +1146,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
                 row.rate.text = rate.ToString("0.#") + "/min";
                 row.predictedRate.text = FormatPredictedOutputRate(item);
                 row.shiftTotal.text = shiftTotal.ToString("N0");
+            RefreshPickupDemandCheck(row, config);
                 row.shiftTotal.gameObject.SetActive(!editingMenu);
                 row.menuToggle.gameObject.SetActive(editingMenu);
                 row.menuToggleLabel.text = config.IsItemEnabled(item) ? "Remove" : "Add";
@@ -1165,7 +1185,64 @@ public sealed class ShiftPlanningUI : MonoBehaviour
                 || row.predictedRate == null)
                 continue;
             row.predictedRate.text = FormatPredictedOutputRate(row.item);
+            RefreshPickupDemandCheck(row, ResolveOrderConfig());
         }
+    }
+
+    static void RefreshPickupDemandCheck(DemandRow row, CustomerOrderConfig config)
+    {
+        if (row?.pickupDemandMetCheck == null) return;
+        bool meetsDemand = false;
+        if (row.item != null && config != null)
+        {
+            float requiredRate = config.GetCustomerDemandPerMinute(row.item);
+            ProductionManager production = ProductionManager.Instance;
+            float predictedRate = production != null
+                ? production.GetPredictedOutputPerMinute(row.item) : 0f;
+            meetsDemand = requiredRate > 0f
+                && predictedRate + 0.01f >= requiredRate
+                && HasPickupConnectionForItem(row.item, production);
+        }
+        row.pickupDemandMetCheck.gameObject.SetActive(meetsDemand);
+    }
+
+    static bool HasPickupConnectionForItem(ItemDefinition item, ProductionManager production)
+    {
+        if (item == null || production?.productionFlows == null) return false;
+        foreach (ProductionFlowPlan flow in production.productionFlows)
+        {
+            if (flow == null) continue;
+            flow.EnsureLegacyConnections();
+            if (flow.connections == null) continue;
+            foreach (ProductionFlowConnection edge in flow.connections)
+            {
+                if (edge?.from == null || edge.to == null
+                    || edge.to.GetComponent<HeatLampStation>() == null)
+                    continue;
+                if (GetStationOutputItem(edge.from, production) == item)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    static ItemDefinition GetStationOutputItem(GameObject station, ProductionManager production)
+    {
+        if (station == null) return null;
+        PantryStation pantry = station.GetComponent<PantryStation>();
+        if (pantry != null) return pantry.selectedItem;
+        FreezerStation freezer = station.GetComponent<FreezerStation>();
+        if (freezer != null) return freezer.selectedItem;
+        GrillStation grill = station.GetComponent<GrillStation>();
+        if (grill != null) return grill.GetSelectedOutput();
+        CuttingStation cutting = station.GetComponent<CuttingStation>();
+        if (cutting != null) return cutting.GetSelectedRecipe()?.output;
+        FryerStation fryer = station.GetComponent<FryerStation>();
+        if (fryer != null) return fryer.GetSelectedOutput();
+        AssemblyStation assembly = station.GetComponent<AssemblyStation>();
+        if (assembly != null) return assembly.GetSelectedRecipe()?.output;
+        DrinkStation drink = station.GetComponent<DrinkStation>();
+        return drink != null ? production?.orderConfig?.drinkItem : null;
     }
 
     static string FormatPredictedOutputRate(ItemDefinition item)
@@ -1285,9 +1362,12 @@ public sealed class ShiftPlanningUI : MonoBehaviour
             ? Mathf.Max(240f, canvasRect.rect.height - 40f)
             : Mathf.Max(240f, Screen.height - 40f);
         float availableWidth = canvasRect != null ? canvasRect.rect.width : Screen.width;
+        float demandTableWidth = 44f + DemandItemNameColumnWidth + DemandRateColumnWidth
+            + PredictedRateColumnWidth + ShiftTotalColumnWidth + 16f;
+        float planContentWidth = demandTableWidth + 36f;
         float width = IsPlanCompact
             ? Mathf.Min(360f, Mathf.Max(1f, availableWidth - 32f))
-            : Mathf.Min(640f, Mathf.Max(320f, availableWidth - 40f));
+            : Mathf.Min(planContentWidth, Mathf.Max(320f, availableWidth - 40f));
 
         rect.sizeDelta = new Vector2(width, desiredHeight);
         rect.localScale = desiredHeight > availableHeight
@@ -1553,7 +1633,8 @@ public sealed class ShiftPlanningUI : MonoBehaviour
             });
 
         var itemLines = new StringBuilder();
-        itemLines.Append("<b><color=#D8B365>DELIVERED TO PICKUP</color></b>  ITEMS/MIN");
+        itemLines.Append("<b><color=#D8B365>PICKUP / MIN</color></b>  ")
+            .Append("<size=13>(DELIVERED / DEMAND)</size>");
         float totalDeliveredRate = 0f;
         float totalTargetRate = 0f;
         float coveredTargetRate = 0f;
@@ -1565,8 +1646,8 @@ public sealed class ShiftPlanningUI : MonoBehaviour
             totalDeliveredRate += deliveredRate;
             totalTargetRate += targetRate;
             coveredTargetRate += Mathf.Min(deliveredRate, targetRate);
-            itemLines.Append('\n').Append(item.itemName).Append("  <b>")
-                .Append(deliveredRate.ToString("0.0")).Append("</b> / ")
+            itemLines.Append('\n').Append(item.itemName).Append("   <b>")
+                .Append(deliveredRate.ToString("0.#")).Append("</b> / ")
                 .Append(targetRate.ToString("0.#"));
         }
         if (items.Count == 0)
@@ -1577,12 +1658,12 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         StoreStatisticsManager stats = StoreStatisticsManager.Instance;
         if (liveStatsText != null)
             liveStatsText.text = "<b><color=#D8B365>OUTPUT</color></b>  "
-                + totalDeliveredRate.ToString("0.0") + " items/min   |   "
-                + "<b><color=#D8B365>DEMAND COVERED</color></b>  " + demandCoverage.ToString("0") + "%"
+                + totalDeliveredRate.ToString("0.#") + "/min     "
+                + "<b><color=#D8B365>DEMAND</color></b>  " + demandCoverage.ToString("0") + "%"
                 + "\n<b><color=#D8B365>ORDERS</color></b>  "
-                + (stats != null ? stats.ThroughputOrdersPerMinute : 0f).ToString("0.0")
-                + "/min   |   "
-                + "<b><color=#D8B365>AVERAGE WAIT</color></b>  "
+                + (stats != null ? stats.ThroughputOrdersPerMinute : 0f).ToString("0.#")
+                + "/min     "
+                + "<b><color=#D8B365>AVG WAIT</color></b>  "
                 + (stats != null ? stats.AverageWaitTimeTodaySeconds : 0f).ToString("0") + "s";
         if (liveItemRatesText != null)
             liveItemRatesText.text = itemLines.ToString();
@@ -1590,8 +1671,8 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         string diagnosis = BuildShiftProductionDiagnosis();
         if (liveDiagnosisText != null)
             liveDiagnosisText.text = string.IsNullOrEmpty(diagnosis)
-                ? "<b><color=#6F9D89>STATUS</color></b>  No major station delay detected."
-                : "<b><color=#D8B365>ATTENTION</color></b>  " + diagnosis;
+                ? "<b><color=#6F9D89>STATUS</color></b>\nNo major station delay detected."
+                : "<b><color=#D8B365>ATTENTION</color></b>\n" + diagnosis;
 
         FitLivePanel();
     }
@@ -2131,10 +2212,10 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         string percent = Mathf.RoundToInt(worstIssue.share * 100f) + "%";
         string duration = worstIssue.lostSeconds.ToString("0") + "s";
         return worstIssue.blocked
-            ? stationName + " could not move output for " + percent + " (" + duration
-                + "). Inspect its downstream link and available buffer space."
-            : stationName + " lacked inputs for " + percent + " (" + duration
-                + "). Inspect its incoming link and worker coverage.";
+            ? stationName + " · OUTPUT BLOCKED " + percent + " (" + duration
+                + ")\nCheck its downstream link and available buffer space."
+            : stationName + " · INPUT STARVED " + percent + " (" + duration
+                + ")\nCheck its incoming link and worker coverage.";
     }
     static Canvas ResolvePlayerUICanvas()
     {

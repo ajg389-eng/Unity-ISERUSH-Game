@@ -836,6 +836,18 @@ public sealed class DeterministicProductionController : IDisposable
         return deliveredOverTenMinutes / 10f;
     }
 
+    public float GetPredictedOutputPerMinute(ProductionFlowPlan flow, ItemDefinition item)
+    {
+        if (simulation == null || flow == null || item == null) return 0f;
+        if (GetForecast(flow) == null || plannedTotalsByFlowItem == null
+            || !flowIndex.TryGetValue(flow, out int flowId)
+            || !itemIndex.TryGetValue(item, out int itemId)
+            || flowId < 0 || flowId >= plannedTotalsByFlowItem.Length
+            || itemId < 0 || itemId >= plannedTotalsByFlowItem[flowId].Length)
+            return 0f;
+        return plannedTotalsByFlowItem[flowId][itemId] / 10f;
+    }
+
     string ForecastWarning(int flow)
     {
         if (forecasts[flow].Workers == 0) return "Assign a production worker.";

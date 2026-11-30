@@ -5,6 +5,7 @@ public class GridVisual : MonoBehaviour
 {
     public GameModeManager modeManager;
     public GridManager grid;
+    BuildPlacer buildPlacer;
 
     [Header("Line settings")]
     public Material lineMaterial;     // optional (can be empty)
@@ -33,6 +34,7 @@ public class GridVisual : MonoBehaviour
     void Start()
     {
         if (!grid) grid = GetComponent<GridManager>() ?? FindObjectOfType<GridManager>();
+        buildPlacer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
         FindCustomerFloor();
         if (grid != null)
             grid.GridChanged += OnGridChanged;
@@ -65,7 +67,13 @@ public class GridVisual : MonoBehaviour
 
     void UpdateVisibility()
     {
-        bool show = (modeManager != null && modeManager.CurrentMode == GameModeManager.Mode.Build);
+        bool buildMode = modeManager != null
+            && modeManager.CurrentMode == GameModeManager.Mode.Build;
+        if (buildPlacer == null)
+            buildPlacer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
+        bool activeLayoutAction = MainHudTabs.IsKitchenWorkspaceOpen && buildPlacer != null
+            && (buildPlacer.IsPlacing || buildPlacer.IsDragging);
+        bool show = buildMode || MainHudTabs.CanEditStationLayout || activeLayoutAction;
         if (lines == null) return;
         foreach (var lr in lines) if (lr) lr.enabled = show;
         for (int i = 0; i < queueCells.Count; i++)

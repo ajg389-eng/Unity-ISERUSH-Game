@@ -26,8 +26,8 @@ public class WorkersUI : MonoBehaviour
         int index = displayedTabFlows.IndexOf(flow);
         return index >= 0 ? displayedTabButtons[index] : null;
     }
-    public Component TutorialCreateFlowTarget => createFlowButton;
-    public Component TutorialEditFlowTarget => editFlowButton;
+    public Component TutorialCreateFlowTarget => null;
+    public Component TutorialEditFlowTarget => null;
     public Component TutorialWorkerCardsTarget
     {
         get
@@ -68,6 +68,7 @@ public class WorkersUI : MonoBehaviour
     int expandedSystemEfficiencyState = -1;
     float nextSystemEfficiencyRefresh;
     Button flowExpandButton;
+    Button recipePreviewVisibilityButton;
     bool displayedShiftInProgress;
     bool hasDisplayedEmployeeList;
     int displayedEmployeeListSignature;
@@ -123,6 +124,7 @@ public class WorkersUI : MonoBehaviour
             flowRefreshRequested = false;
             RefreshFlowSection();
         }
+        UpdateRecipePreviewVisibilityButton();
 
         bool shiftInProgress = GameTimeManager.Instance != null && GameTimeManager.Instance.IsShiftInProgress;
         if (shiftInProgress != displayedShiftInProgress)
@@ -500,7 +502,7 @@ public class WorkersUI : MonoBehaviour
         if (flowPanel != null) return;
         var existing = transform.Find("FlowPathPanel") as RectTransform;
         // Rebuild outdated panels so economics/layout fixes apply.
-        if (existing != null && existing.Find("LayoutV13") == null)
+        if (existing != null && existing.Find("LayoutV15") == null)
         {
             Destroy(existing.gameObject);
             existing = null;
@@ -552,7 +554,7 @@ public class WorkersUI : MonoBehaviour
         bg.raycastTarget = false;
 
         // Version marker — presence means this panel has the cleaned layout.
-        var version = new GameObject("LayoutV13", typeof(RectTransform), typeof(LayoutElement));
+        var version = new GameObject("LayoutV15", typeof(RectTransform), typeof(LayoutElement));
         version.transform.SetParent(flowPanel, false);
         var versionLe = version.GetComponent<LayoutElement>();
         versionLe.ignoreLayout = true;
@@ -626,10 +628,17 @@ public class WorkersUI : MonoBehaviour
             headerLayout.minWidth = 130f;
             headerLayout.flexibleWidth = 1f;
         }
-        createFlowButton = MakeChip(header, "+ New Flow", 112f);
-        createFlowButton.gameObject.name = "CreateFlow";
-        WireFlowActionButtons();
+        flowHeaderLabel.text = "Production Flows: connect stations in the kitchen";
         UpdateFlowHeader();
+        recipePreviewVisibilityButton = MakeChip(header, "Show Item Previews", 132f);
+        recipePreviewVisibilityButton.gameObject.name = "ToggleItemPreviews";
+        recipePreviewVisibilityButton.onClick.AddListener(() =>
+        {
+            WorkerAssignmentLinkVisuals.ToggleRecipePreviewVisibility();
+            UpdateRecipePreviewVisibilityButton();
+            Sfx.Play(SfxId.UiClick);
+        });
+        UpdateRecipePreviewVisibilityButton();
     }
 
     Transform BuildFlowActionRow(Transform parent)
@@ -643,12 +652,6 @@ public class WorkersUI : MonoBehaviour
         nameLabelLayout.flexibleWidth = 0f;
 
         flowNameInput = MakeNameInput(row);
-        Button editFlowButton = MakeChip(row, "Edit Flow", 100f);
-        editFlowButton.gameObject.name = "EditFlow";
-        deleteFlowButton = MakeChip(row, "Delete", 78f);
-        deleteFlowButton.gameObject.name = "DeleteFlow";
-        deleteFlowButton.GetComponent<Image>().color = new Color(0.65f, 0.19f, 0.19f, 1f);
-        WireFlowActionButtons();
         return row;
     }
 
@@ -719,9 +722,31 @@ public class WorkersUI : MonoBehaviour
             ? flowExpandButton.GetComponentInChildren<TextMeshProUGUI>(true)
             : null;
         flowHeaderLabel = header.Find("Label")?.GetComponent<TextMeshProUGUI>();
+        recipePreviewVisibilityButton = header.Find("ToggleItemPreviews")?.GetComponent<Button>();
+        if (recipePreviewVisibilityButton != null)
+        {
+            recipePreviewVisibilityButton.onClick.RemoveAllListeners();
+            recipePreviewVisibilityButton.onClick.AddListener(() =>
+            {
+                WorkerAssignmentLinkVisuals.ToggleRecipePreviewVisibility();
+                UpdateRecipePreviewVisibilityButton();
+                Sfx.Play(SfxId.UiClick);
+            });
+        }
         WireFlowExpandButton();
         UpdateFlowHeader();
         ApplyFlowExpandedState();
+        UpdateRecipePreviewVisibilityButton();
+    }
+
+    void UpdateRecipePreviewVisibilityButton()
+    {
+        if (recipePreviewVisibilityButton == null) return;
+        TextMeshProUGUI label = recipePreviewVisibilityButton.GetComponentInChildren<TextMeshProUGUI>(true);
+        if (label != null)
+            label.text = WorkerAssignmentLinkVisuals.AreAllRecipePreviewsForcedVisible
+                ? "AUTO-HIDE COMPLETE" : "SHOW ALL PREVIEWS";
+        recipePreviewVisibilityButton.interactable = WorkerAssignmentLinkVisuals.Instance != null;
     }
 
     void WireFlowExpandButton()
@@ -762,7 +787,7 @@ public class WorkersUI : MonoBehaviour
     void UpdateFlowHeader()
     {
         if (flowHeaderLabel == null) return;
-        flowHeaderLabel.text = "Production Flows";
+        flowHeaderLabel.text = "Production Flows  |  Drag stations to connect";
         flowHeaderLabel.enableAutoSizing = true;
         flowHeaderLabel.fontSizeMin = 14f;
         flowHeaderLabel.fontSizeMax = 18f;
@@ -1289,8 +1314,8 @@ public class WorkersUI : MonoBehaviour
                 ?? flowPanel.Find("FlowListRow/CreateFlow")?.GetComponent<Button>();
         if (createFlowButton != null)
         {
-            createFlowButton.onClick.RemoveListener(CreateFlow);
-            createFlowButton.onClick.AddListener(CreateFlow);
+            createFlowButton.onClick.RemoveAllListeners();
+            createFlowButton.gameObject.SetActive(false);
         }
 
         editFlowButton = null;
@@ -1302,53 +1327,14 @@ public class WorkersUI : MonoBehaviour
                 ?? flowPanel.Find("FlowListRow/EditFlow")?.GetComponent<Button>();
         if (editFlowButton != null)
         {
-            editFlowButton.onClick.RemoveListener(EditFlow);
-            editFlowButton.onClick.AddListener(EditFlow);
+            editFlowButton.onClick.RemoveAllListeners();
+            editFlowButton.gameObject.SetActive(false);
         }
-    }
-
-    void CreateFlow()
-    {
-        if (production == null) return;
-        ManagementModeController controller = ManagementModeController.Instance;
-        if (controller == null)
-            controller = FindObjectOfType<ManagementModeController>();
-        if (controller == null) return;
-        if (controller.IsCapturingFlow) return;
-
-        production.EnsureProductionFlows();
-        ProductionFlowPlan flow = production.SelectedFlow;
-        bool reuseEmpty = flow != null
-            && flow.stations.Count == 0
-            && (flow.stepIds == null || flow.stepIds.Count == 0);
-        if (!reuseEmpty)
-            flow = production.CreateProductionFlow();
-
-        controller.BeginFlowCapture(flow, isNew: true);
-    }
-
-    void EditFlow()
-    {
-        if (production == null) return;
-        ManagementModeController controller = ManagementModeController.Instance;
-        if (controller == null)
-            controller = FindObjectOfType<ManagementModeController>();
-        if (controller == null) return;
-        if (controller.IsCapturingFlow) return;
-
-        production.EnsureProductionFlows();
-        ProductionFlowPlan flow = production.SelectedFlow;
-        if (flow == null) return;
-
-        WorkerFlowAssigner.SynchronizeFlowRoute(flow);
-
-        if (flow.stations.Count == 0 && (flow.stepIds == null || flow.stepIds.Count == 0))
+        if (deleteFlowButton != null)
         {
-            controller.BeginFlowCapture(flow, isNew: true);
-            return;
+            deleteFlowButton.onClick.RemoveAllListeners();
+            deleteFlowButton.gameObject.SetActive(false);
         }
-
-        controller.BeginFlowEdit(flow);
     }
 
     void RebuildFlowListRow()
@@ -1427,28 +1413,8 @@ public class WorkersUI : MonoBehaviour
         if (rebuild && flowTabsScroll != null)
             LayoutRebuilder.MarkLayoutForRebuild(flowTabsScroll.transform as RectTransform);
 
-        if (deleteFlowButton == null) return;
-        deleteFlowButton.interactable = ManagementModeController.Instance == null
-            || !ManagementModeController.Instance.IsCapturingFlow;
-        if (wiredDeleteFlowButton != deleteFlowButton)
-        {
-            deleteFlowButton.onClick.RemoveAllListeners();
-            deleteFlowButton.onClick.AddListener(DeleteSelectedFlow);
-            wiredDeleteFlowButton = deleteFlowButton;
-        }
-    }
-
-    void DeleteSelectedFlow()
-    {
-        if (production == null) return;
-        if (ManagementModeController.Instance != null && ManagementModeController.Instance.IsCapturingFlow) return;
-        production.RemoveProductionFlow(production.SelectedFlow);
-        if (ManagementModeController.Instance != null)
-            ManagementModeController.Instance.SelectFlow(production.SelectedFlow);
-        WorkerAssignmentLinkVisuals.SetFocusedFlow(production.SelectedFlow);
-        WorkerAssignmentLinkVisuals.NotifyLinksChanged();
-        StationOutputLinkVisuals.NotifyLinksChanged();
-        Refresh();
+        if (deleteFlowButton != null && deleteFlowButton.gameObject.activeSelf)
+            deleteFlowButton.gameObject.SetActive(false);
     }
 
     void RebuildStepRow()
@@ -1552,7 +1518,8 @@ public class WorkersUI : MonoBehaviour
             ProductionFlowPlan flow = production.productionFlows[production.selectedFlowIndex];
             bool canEditFlow = ManagementModeController.Instance == null
                 || !ManagementModeController.Instance.IsCapturingFlow;
-            if (createFlowButton != null) createFlowButton.interactable = canEditFlow;
+            if (createFlowButton != null && createFlowButton.gameObject.activeSelf)
+                createFlowButton.gameObject.SetActive(false);
             if (flowNameInput != null) flowNameInput.interactable = canEditFlow;
             Button editButton = flowPanel != null
                 ? flowPanel.Find("ProductionFlowsPanel/FlowActionRow/EditFlow")?.GetComponent<Button>()
@@ -1561,7 +1528,8 @@ public class WorkersUI : MonoBehaviour
                     ?? flowPanel.Find("ActionsRow/EditFlow")?.GetComponent<Button>()
                     ?? flowPanel.Find("FlowListRow/EditFlow")?.GetComponent<Button>()
                 : null;
-            if (editButton != null) editButton.interactable = canEditFlow;
+            if (editButton != null && editButton.gameObject.activeSelf)
+                editButton.gameObject.SetActive(false);
             UpdateFlowHeader();
             if (flow != null
                 && (ManagementModeController.Instance == null || !ManagementModeController.Instance.IsCapturingFlow))
@@ -1585,7 +1553,7 @@ public class WorkersUI : MonoBehaviour
 
             if (flow.stations.Count == 0 && (flow.stepIds == null || flow.stepIds.Count == 0))
             {
-                flowStatus.text = "Add stations with <b>Edit Flow</b> to see this flow's capacity.";
+                flowStatus.text = "Drag from one station to another in the kitchen to create a flow.";
                 AppendShiftWorkerHint();
                 LayoutFlowPanel();
                 return;
@@ -1618,6 +1586,7 @@ public class WorkersUI : MonoBehaviour
                         .Append("</color>");
                 }
             }
+            sb.Append("\n<size=11>Drag between stations to connect them. Click a flow line to remove a link.</size>");
             flowStatus.text = sb.ToString();
             AppendShiftWorkerHint();
             LayoutFlowPanel();

@@ -197,14 +197,31 @@ public class InventoryUI : MonoBehaviour
     {
         if (modeManager == null || panel == null) return;
 
+        // Flow capture intentionally hides the management panel so world
+        // stations can receive pointer input. That hidden panel must not make
+        // the inventory controller switch out of Manage mode, or the flow
+        // editor cancels itself on its next Update.
+        if (ManagementModeController.Instance != null
+            && ManagementModeController.Instance.IsCapturingFlow)
+        {
+            modeManager.SetMode(GameModeManager.Mode.Manage);
+            return;
+        }
+
         if (panel.activeSelf)
         {
+            if (MainHudTabs.IsKitchenWorkspaceOpen)
+            {
+                modeManager.SetMode(GameModeManager.Mode.Manage);
+                return;
+            }
             var mgmt = cachedManagementScreen != null && cachedManagementScreen.gameObject.activeInHierarchy
                 ? cachedManagementScreen : null;
             if (mgmt != null && mgmt.IsOpen) mgmt.Close();
             modeManager.SetMode(GameModeManager.Mode.Build);
         }
-        else if (modeManager.CurrentMode == GameModeManager.Mode.Build)
+        else if (modeManager.CurrentMode == GameModeManager.Mode.Build
+            || modeManager.CurrentMode == GameModeManager.Mode.Manage)
         {
             var mgmt = cachedManagementScreen != null && cachedManagementScreen.gameObject.activeInHierarchy
                 ? cachedManagementScreen : null;
@@ -215,7 +232,6 @@ public class InventoryUI : MonoBehaviour
 
     public void OpenPanel()
     {
-        if (IsBuildLocked()) return;
         if (panel != null && !panel.activeSelf)
             TogglePanel();
     }
@@ -224,11 +240,6 @@ public class InventoryUI : MonoBehaviour
     {
         if (!panel) return;
         bool opening = !panel.activeSelf;
-        if (opening && IsBuildLocked())
-        {
-            Sfx.Play(SfxId.UiError);
-            return;
-        }
         if (!opening && tabInfoUI != null)
             tabInfoUI.Close();
         Sfx.Play(opening ? SfxId.UiOpen : SfxId.UiClose);
@@ -562,7 +573,6 @@ public class InventoryUI : MonoBehaviour
 
     public void OpenBuildPage()
     {
-        if (IsBuildLocked()) return;
         OpenPanel();
         if (activeTab != 0)
             SelectTab(0);
@@ -929,6 +939,198 @@ public class InventoryUI : MonoBehaviour
         inventory.SelectItem(item);
         var placer = FindFirstObjectByType<BuildPlacer>();
         if (placer != null) placer.BeginPlacement(item);
+    }
+
+    /// <summary>
+    /// Starts placement of the station that should produce an input preview or
+    /// consume an output preview. A matching production recipe is applied after
+    /// placement when the selected station supports recipes.
+    /// </summary>
+    public void PlaceRecommendedStationForPreview(ItemDefinition previewItem, bool isInput)
+    {
+        if (previewItem == null || inventory == null || IsBuildLocked())
+        {
+            Sfx.Play(SfxId.UiError);
+            return;
+        }
+
+        ProductionManager production = ProductionManager.Instance;
+        CustomerOrderConfig config = production != null ? production.orderConfig : null;
+        if (config == null)
+        {
+            Sfx.Play(SfxId.UiError);
+            return;
+        }
+
+        StationType? recommendedType = null;
+        ItemDefinition recipeOutput = null;
+        ItemDefinition supplyItem = null;
+        bool placePickup = false;
+
+        if (isInput)
+        {
+            recommendedType = config.GetVendorSupplyStation(previewItem);
+            if (recommendedType.HasValue)
+                supplyItem = previewItem;
+            else
+            {
+                RecipeGraphNodeDefinition producer = FindRecipeProducing(config, previewItem);
+                if (producer != null)
+                {
+                    recommendedType = producer.stationType;
+                    recipeOutput = producer.output;
+                }
+            }
+        }
+        else
+        {
+            RecipeGraphNodeDefinition consumer = FindRecipeConsuming(config, previewItem);
+            if (consumer != null)
+            {
+                recommendedType = consumer.stationType;
+                recipeOutput = consumer.output;
+            }
+            else
+                placePickup = true;
+        }
+
+        ItemDefinition stationItem = FindRecommendedStationItem(recommendedType, placePickup, recipeOutput);
+        if (stationItem == null)
+        {
+            Sfx.Play(SfxId.UiError);
+            return;
+        }
+
+        BuildPlacer placer = FindFirstObjectByType<BuildPlacer>();
+        if (placer == null)
+        {
+            Sfx.Play(SfxId.UiError);
+            return;
+        }
+
+        OpenBuildPage();
+        if (modeManager != null)
+            modeManager.SetMode(GameModeManager.Mode.Manage);
+
+        bool purchased = false;
+        if (inventory.GetCount(stationItem) <= 0)
+        {
+            if (!inventory.PurchaseOne(stationItem))
+            {
+                Sfx.Play(SfxId.UiError);
+                return;
+            }
+            purchased = true;
+            Sfx.Play(SfxId.Purchase);
+            RefreshAll();
+        }
+
+        inventory.SelectItem(stationItem);
+        placer.BeginRecommendedPlacement(stationItem, recipeOutput, supplyItem);
+        if (!placer.IsPlacing)
+        {
+            // Keep a successful purchase available in the build inventory if
+            // placement could not start, matching the station-card workflow.
+            if (!purchased) Sfx.Play(SfxId.UiError);
+            return;
+        }
+    }
+
+    static RecipeGraphNodeDefinition FindRecipeProducing(CustomerOrderConfig config, ItemDefinition item)
+    {
+        IReadOnlyList<RecipeGraphNodeDefinition> recipes = config != null
+            ? config.GetProductionRecipes() : null;
+        if (recipes == null) return null;
+        for (int i = 0; i < recipes.Count; i++)
+            if (recipes[i] != null && recipes[i].output == item
+                && IsProductionRecipeAvailable(config, recipes[i]))
+                return recipes[i];
+        return null;
+    }
+
+    static RecipeGraphNodeDefinition FindRecipeConsuming(CustomerOrderConfig config, ItemDefinition item)
+    {
+        IReadOnlyList<RecipeGraphNodeDefinition> recipes = config != null
+            ? config.GetProductionRecipes() : null;
+        if (recipes == null) return null;
+        for (int i = 0; i < recipes.Count; i++)
+        {
+            RecipeGraphNodeDefinition recipe = recipes[i];
+            if (recipe?.inputs == null || !IsProductionRecipeAvailable(config, recipe)) continue;
+            for (int inputIndex = 0; inputIndex < recipe.inputs.Count; inputIndex++)
+                if (recipe.inputs[inputIndex] != null && recipe.inputs[inputIndex].item == item)
+                    return recipe;
+        }
+        return null;
+    }
+
+    static bool IsProductionRecipeAvailable(CustomerOrderConfig config, RecipeGraphNodeDefinition recipe)
+    {
+        if (config == null || recipe == null || recipe.output == null) return false;
+        switch (recipe.stationType)
+        {
+            case StationType.Assembly: return config.GetAssemblyRecipe(recipe.output) != null;
+            case StationType.Grill: return config.GetGrillRecipe(recipe.output) != null;
+            case StationType.Fryer: return config.GetFryerRecipe(recipe.output) != null;
+            case StationType.Cutting: return config.GetCuttingRecipe(recipe.output) != null;
+            case StationType.Drink: return true;
+            default: return false;
+        }
+    }
+
+    ItemDefinition FindRecommendedStationItem(StationType? stationType, bool pickup,
+        ItemDefinition recipeOutput)
+    {
+        if (inventory == null || inventory.allItems == null) return null;
+        bool recipeNeedsMk2 = stationType == StationType.Assembly && recipeOutput != null
+            && ProductionManager.Instance?.orderConfig?.GetAssemblyRecipe(recipeOutput)?.RequiresMk2 == true;
+        ItemDefinition best = null;
+        int bestStockPenalty = int.MaxValue;
+        int bestTierPenalty = int.MaxValue;
+        int bestPrice = int.MaxValue;
+
+        foreach (ItemDefinition candidate in inventory.allItems)
+        {
+            if (candidate?.prefab == null || IsMilestoneStationLocked(candidate)) continue;
+            bool matches = pickup
+                ? candidate.prefab.GetComponentInChildren<HeatLampStation>(true) != null
+                : stationType.HasValue && PrefabHasStationType(candidate.prefab, stationType.Value);
+            if (!matches) continue;
+
+            int stockPenalty = inventory.GetCount(candidate) > 0 ? 0 : 1;
+            if (stockPenalty > 0 && !inventory.CanPurchase(candidate)) continue;
+            int tierPenalty = recipeNeedsMk2
+                ? (candidate.stationMark >= 2 ? 0 : 1)
+                : (candidate.stationMark <= 1 ? 0 : 1);
+            if (recipeNeedsMk2 && candidate.stationMark < 2) continue;
+            int price = inventory.GetPurchasePrice(candidate);
+            if (stockPenalty < bestStockPenalty
+                || (stockPenalty == bestStockPenalty && tierPenalty < bestTierPenalty)
+                || (stockPenalty == bestStockPenalty && tierPenalty == bestTierPenalty && price < bestPrice))
+            {
+                best = candidate;
+                bestStockPenalty = stockPenalty;
+                bestTierPenalty = tierPenalty;
+                bestPrice = price;
+            }
+        }
+        return best;
+    }
+
+    static bool PrefabHasStationType(GameObject prefab, StationType type)
+    {
+        if (prefab == null) return false;
+        switch (type)
+        {
+            case StationType.Freezer: return prefab.GetComponentInChildren<FreezerStation>(true) != null;
+            case StationType.Grill: return prefab.GetComponentInChildren<GrillStation>(true) != null;
+            case StationType.Pantry: return prefab.GetComponentInChildren<PantryStation>(true) != null;
+            case StationType.Assembly: return prefab.GetComponentInChildren<AssemblyStation>(true) != null;
+            case StationType.Fryer: return prefab.GetComponentInChildren<FryerStation>(true) != null;
+            case StationType.Drink: return prefab.GetComponentInChildren<DrinkStation>(true) != null;
+            case StationType.Cutting: return prefab.GetComponentInChildren<CuttingStation>(true) != null;
+            default: return false;
+        }
     }
 
     void BindOrBuildTabs(bool forceDefaultLayout)
