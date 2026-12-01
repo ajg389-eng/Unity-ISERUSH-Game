@@ -284,13 +284,30 @@ public class InventoryItemCardUI : MonoBehaviour
     public void SetOwnedCount(int owned)
     {
         var inventory = GetInventory();
+        bool stationItem = boundItem != null && inventory != null
+            && inventory.IsStationItemDefinition(boundItem);
         bool canPlace = boundItem != null && inventory != null && inventory.GetCount(boundItem) > 0;
         bool canBeginPlacement = boundItem != null && inventory != null
             && inventory.CanBeginPlacement(boundItem);
         bool atUniquePlacementLimit = boundItem != null && inventory != null
             && inventory.IsAtUniquePlacementLimit(boundItem);
         if (qtyText != null)
-            qtyText.text = Mathf.Max(0, owned).ToString();
+        {
+            qtyText.text = stationItem
+                ? "STORED\n" + Mathf.Max(0, inventory.GetCount(boundItem))
+                : Mathf.Max(0, owned).ToString();
+            qtyText.textWrappingMode = stationItem
+                ? TextWrappingModes.Normal : TextWrappingModes.NoWrap;
+            qtyText.fontSizeMin = stationItem ? 8f : 10f;
+            qtyText.fontSizeMax = stationItem ? 10f : 14f;
+            LayoutElement quantitySize = qtyText.transform.parent != null
+                ? qtyText.transform.parent.GetComponent<LayoutElement>() : null;
+            if (quantitySize != null)
+            {
+                float width = stationItem ? 46f : 30f;
+                quantitySize.minWidth = quantitySize.preferredWidth = width;
+            }
+        }
         if (buyButton != null)
             buyButton.interactable = canBeginPlacement && !tutorialLocked && !designLocked;
         if (selectButtons != null)

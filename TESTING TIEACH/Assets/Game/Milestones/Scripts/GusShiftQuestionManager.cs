@@ -7,8 +7,8 @@ using UnityEngine.UI;
 /// <summary>Schedules short knowledge checks during each shift.</summary>
 public sealed class GusShiftQuestionManager : MonoBehaviour
 {
-    // Older saves used tokens 0–2 for lesson popups. Keep question tokens stable.
-    const int FirstQuestionToken = 3;
+    const int LessonsPerShift = 3;
+    const int FirstQuestionToken = LessonsPerShift;
     const int QuestionsPerShift = 3;
     const int ShiftEventsPerShift = FirstQuestionToken + QuestionsPerShift;
     const int CorrectAnswerReward = 50;
@@ -35,6 +35,7 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
     int pendingEventToken = -1;
     bool questionResolved;
     bool questionVisible;
+    bool displayingLesson;
     bool legacyQuestionSchedule;
     string visibleQuestionId;
     System.Random questionRandom;
@@ -55,6 +56,9 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
     TextMeshProUGUI feedbackText;
     Button skipButton;
     Button continueButton;
+    GameObject lessonArrowObject;
+    RectTransform lessonArrowRect;
+    Button lessonTargetButton;
     readonly List<Button> answerButtons = new List<Button>();
 
     public int ScheduledDayForSave => scheduledDay;
@@ -64,7 +68,7 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
     public int PendingEventTokenForSave => pendingEventToken;
     public bool LegacyScheduleForSave => legacyQuestionSchedule;
     public bool AskedThisShiftForSave => questionCursor > (legacyQuestionSchedule ? 0 : FirstQuestionToken);
-    public bool QuestionPendingForSave => pendingQuestionIndex >= 0;
+    public bool QuestionPendingForSave => pendingEventToken >= 0 || pendingQuestionIndex >= 0;
     public float[] ScheduledMinutesForSave => (float[])scheduledMinutes.Clone();
     public int[] QuestionOrderForSave => (int[])questionOrder.Clone();
     public int QuestionCursorForSave => questionCursor;
@@ -112,7 +116,10 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
         manager.legacyQuestionSchedule = true;
         manager.questionResolved = false;
         manager.questionVisible = false;
+        manager.displayingLesson = false;
+        manager.lessonTargetButton = null;
         manager.visibleQuestionId = null;
+        if (manager.lessonArrowObject != null) manager.lessonArrowObject.SetActive(false);
         if (manager.overlay != null) manager.overlay.SetActive(false);
     }
 
@@ -129,7 +136,10 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
         manager.legacyQuestionSchedule = true;
         manager.questionResolved = false;
         manager.questionVisible = false;
+        manager.displayingLesson = false;
+        manager.lessonTargetButton = null;
         manager.visibleQuestionId = null;
+        if (manager.lessonArrowObject != null) manager.lessonArrowObject.SetActive(false);
         if (manager.overlay != null) manager.overlay.SetActive(false);
     }
 
@@ -143,8 +153,8 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
             ? (float[])savedMinutes.Clone() : System.Array.Empty<float>();
         manager.questionOrder = savedOrder != null
             ? (int[])savedOrder.Clone() : System.Array.Empty<int>();
-        manager.questionCursor = Mathf.Clamp(cursor, FirstQuestionToken, ShiftEventsPerShift);
-        manager.pendingEventToken = pendingToken >= FirstQuestionToken && pendingToken < ShiftEventsPerShift
+        manager.questionCursor = Mathf.Clamp(cursor, 0, ShiftEventsPerShift);
+        manager.pendingEventToken = pendingToken >= 0 && pendingToken < ShiftEventsPerShift
             ? pendingToken : -1;
         manager.pendingQuestionIndex = manager.pendingEventToken >= FirstQuestionToken
             && manager.questionOrder.Length >= QuestionsPerShift
@@ -152,6 +162,7 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
         manager.legacyQuestionSchedule = false;
         manager.questionResolved = false;
         manager.questionVisible = false;
+        manager.displayingLesson = false;
         manager.visibleQuestionId = null;
         if (manager.overlay != null) manager.overlay.SetActive(false);
     }
@@ -197,6 +208,7 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
 
     void Update()
     {
+        RefreshLessonArrow();
         GameTimeManager time = GameTimeManager.Instance;
         if (time == null) return;
 
@@ -269,6 +281,15 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
 
     void ShowSavedPendingEvent(MilestoneDefinition milestone)
     {
+        if (pendingEventToken >= 0 && pendingEventToken < LessonsPerShift)
+        {
+            if (HasShiftLessons(milestone))
+                ShowLesson(milestone, milestone.shiftLessons[pendingEventToken], pendingEventToken);
+            else
+                DismissPendingQuestion();
+            return;
+        }
+
         int questionPosition = pendingEventToken - FirstQuestionToken;
         if (questionOrder != null && questionPosition >= 0 && questionPosition < questionOrder.Length)
         {
@@ -291,6 +312,15 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
 
         int eventIndex = questionCursor++;
         pendingEventToken = eventIndex;
+        if (eventIndex < LessonsPerShift)
+        {
+            if (HasShiftLessons(milestone))
+                ShowLesson(milestone, milestone.shiftLessons[eventIndex], eventIndex);
+            else
+                DismissPendingQuestion();
+            return;
+        }
+
         int scheduledQuestion = eventIndex - FirstQuestionToken;
         pendingQuestionIndex = scheduledQuestion < questionOrder.Length
             ? questionOrder[scheduledQuestion] : -1;
@@ -306,13 +336,16 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
         scheduledDay = currentDay;
         scheduledMinutes = System.Array.Empty<float>();
         questionOrder = System.Array.Empty<int>();
-        questionCursor = FirstQuestionToken;
+        questionCursor = 0;
         pendingQuestionIndex = -1;
         pendingEventToken = -1;
         legacyQuestionSchedule = false;
         questionResolved = false;
         questionVisible = false;
+        displayingLesson = false;
         visibleQuestionId = null;
+        lessonTargetButton = null;
+        if (lessonArrowObject != null) lessonArrowObject.SetActive(false);
         restoredAnswerOrder = null;
         if (overlay != null) overlay.SetActive(false);
         PromptStateChanged?.Invoke();
@@ -321,7 +354,8 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
     void ScheduleForCurrentShift(GameTimeManager time, MilestoneDefinition milestone)
     {
         scheduledDay = time.CurrentDay;
-        questionCursor = FirstQuestionToken;
+        bool includeLessons = HasShiftLessons(milestone);
+        questionCursor = includeLessons ? 0 : FirstQuestionToken;
         pendingEventToken = -1;
         if (!HasShiftContent(milestone))
         {
@@ -336,8 +370,21 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
         float start = time.dayStartHour * 60f;
         float duration = Mathf.Max(1f, (time.dayEndHour - time.dayStartHour) * 60f);
         scheduledMinutes = new float[ShiftEventsPerShift];
-        for (int i = 0; i < QuestionsPerShift; i++)
-            scheduledMinutes[FirstQuestionToken + i] = start + duration * (i + 1) / (QuestionsPerShift + 1);
+        if (includeLessons)
+        {
+            for (int i = 0; i < LessonsPerShift; i++)
+            {
+                scheduledMinutes[i] = start + duration * (i + 1) / ShiftEventsPerShift;
+                scheduledMinutes[FirstQuestionToken + i] = start
+                    + duration * (LessonsPerShift + i + 1) / ShiftEventsPerShift;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < QuestionsPerShift; i++)
+                scheduledMinutes[FirstQuestionToken + i] = start
+                    + duration * (i + 1) / (QuestionsPerShift + 1);
+        }
     }
 
     void ScheduleLegacyForCurrentShift(GameTimeManager time, MilestoneDefinition milestone)
@@ -391,9 +438,12 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
         if (scheduledDay != day || scheduledMinutes == null
             || scheduledMinutes.Length != ShiftEventsPerShift
             || questionOrder == null || questionOrder.Length != QuestionsPerShift
-            || questionCursor < FirstQuestionToken)
+            || questionCursor < 0)
             return false;
 
+        if (HasShiftLessons(milestone) && questionCursor < FirstQuestionToken)
+            for (int i = 0; i < LessonsPerShift; i++)
+                if (scheduledMinutes[i] <= 0f) return false;
         for (int i = FirstQuestionToken; i < scheduledMinutes.Length; i++)
             if (scheduledMinutes[i] <= 0f) return false;
         return HasValidQuestionOrder(milestone);
@@ -411,6 +461,17 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
 
     int[] DrawShiftQuestions(MilestoneDefinition milestone)
     {
+        if (HasShiftLessons(milestone))
+        {
+            int[] lessonQuestions = new int[LessonsPerShift];
+            for (int lessonIndex = 0; lessonIndex < LessonsPerShift; lessonIndex++)
+            {
+                string lessonId = milestone.shiftLessons[lessonIndex].lessonId;
+                lessonQuestions[lessonIndex] = FindQuestionIndex(milestone, lessonId);
+            }
+            return lessonQuestions;
+        }
+
         if (rotationMilestoneId != milestone.milestoneId)
         {
             rotationMilestoneId = milestone.milestoneId;
@@ -466,6 +527,32 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
         return false;
     }
 
+    static bool HasShiftLessons(MilestoneDefinition milestone)
+    {
+        if (milestone?.shiftLessons == null || milestone.shiftLessons.Count < LessonsPerShift)
+            return false;
+        for (int i = 0; i < LessonsPerShift; i++)
+        {
+            MilestoneDefinition.ShiftLesson lesson = milestone.shiftLessons[i];
+            if (lesson == null || string.IsNullOrWhiteSpace(lesson.lessonId)
+                || FindQuestionIndex(milestone, lesson.lessonId) < 0)
+                return false;
+        }
+        return true;
+    }
+
+    static int FindQuestionIndex(MilestoneDefinition milestone, string questionId)
+    {
+        if (!HasQuestions(milestone) || string.IsNullOrWhiteSpace(questionId)) return -1;
+        for (int i = 0; i < milestone.shiftQuestions.Count; i++)
+        {
+            MilestoneDefinition.ShiftQuestion question = milestone.shiftQuestions[i];
+            if (IsValidQuestion(milestone, i) && question.questionId == questionId)
+                return i;
+        }
+        return -1;
+    }
+
     void AskNextLegacyQuestion(MilestoneDefinition milestone)
     {
         if (questionCursor >= questionOrder.Length) return;
@@ -482,8 +569,11 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
         EnsurePanel();
         if (overlay == null) return;
 
+        displayingLesson = false;
+        lessonTargetButton = null;
+        if (lessonArrowObject != null) lessonArrowObject.SetActive(false);
         questionResolved = false;
-        titleText.text = ISEVocabularyHighlighter.Highlight("ISE Knowledge Check");
+        titleText.text = ISEVocabularyHighlighter.Highlight("Knowledge Check");
         milestoneText.text = MilestoneProgressManager.Instance != null
             ? MilestoneProgressManager.Instance.GetMilestoneDisplayLabel(milestone)
             : milestone.displayName;
@@ -519,6 +609,110 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
         questionVisible = true;
         visibleQuestionId = questionId;
         Sfx.Play(SfxId.UiOpen);
+    }
+
+    void ShowLesson(MilestoneDefinition milestone, MilestoneDefinition.ShiftLesson lesson,
+        int lessonIndex)
+    {
+        if (lesson == null) return;
+        string lessonId = lesson.lessonId ?? string.Empty;
+        if (questionVisible && overlay != null && overlay.activeSelf
+            && visibleQuestionId == lessonId) return;
+        EnsurePanel();
+        if (overlay == null) return;
+
+        displayingLesson = true;
+        lessonTargetButton = FindLessonTargetButton(lesson.target);
+        questionResolved = false;
+        titleText.text = ISEVocabularyHighlighter.Highlight(lesson.title);
+        string label = MilestoneProgressManager.Instance != null
+            ? MilestoneProgressManager.Instance.GetMilestoneDisplayLabel(milestone)
+            : milestone.displayName;
+        milestoneText.text = ISEVocabularyHighlighter.Highlight(
+            label + "  |  ISE topic " + (lessonIndex + 1) + "/" + LessonsPerShift);
+        promptText.text = ISEVocabularyHighlighter.Highlight(lesson.explanation);
+        ResizePromptText();
+        feedbackText.text = string.Empty;
+        feedbackText.gameObject.SetActive(false);
+        answerRoot.SetActive(false);
+        skipButton.gameObject.SetActive(true);
+        continueButton.gameObject.SetActive(false);
+        SetButtonLabel(skipButton, "Continue");
+
+        for (int i = 0; i < answerButtons.Count; i++)
+        {
+            Button button = answerButtons[i];
+            if (button != null) Destroy(button.gameObject);
+        }
+        answerButtons.Clear();
+
+        overlay.SetActive(true);
+        overlay.transform.SetAsLastSibling();
+        questionVisible = true;
+        visibleQuestionId = lessonId;
+        if (lessonArrowObject != null) lessonArrowObject.SetActive(lessonTargetButton != null);
+        RefreshLessonArrow();
+        Sfx.Play(SfxId.UiOpen);
+    }
+
+    Button FindLessonTargetButton(MilestoneDefinition.ShiftLessonTarget target)
+    {
+        switch (target)
+        {
+            case MilestoneDefinition.ShiftLessonTarget.Analytics:
+                return FindHudButton("AnalyticsButton", "Analytics");
+            case MilestoneDefinition.ShiftLessonTarget.Business:
+                return MainHudTabs.Instance != null && MainHudTabs.Instance.KitchenButton != null
+                    ? MainHudTabs.Instance.KitchenButton : FindHudButton("BusinessTab", "Kitchen");
+            case MilestoneDefinition.ShiftLessonTarget.Objectives:
+                MissionListUI objectives = MissionListUI.Instance;
+                return objectives != null && objectives.TutorialObjectivesButton != null
+                    ? objectives.TutorialObjectivesButton : FindHudButton("ObjectivesTopTab", "Objectives");
+            case MilestoneDefinition.ShiftLessonTarget.Recipes:
+                return FindHudButton("RecipesButton", "Recipes");
+            default:
+                return null;
+        }
+    }
+
+    static Button FindHudButton(string objectName, string label)
+    {
+        Button[] buttons = FindObjectsByType<Button>(FindObjectsInactive.Include,
+            FindObjectsSortMode.None);
+        for (int i = 0; i < buttons.Length; i++)
+        {
+            Button button = buttons[i];
+            if (button == null) continue;
+            if (button.gameObject.name == objectName) return button;
+            TextMeshProUGUI text = button.GetComponentInChildren<TextMeshProUGUI>(true);
+            if (text != null && text.text == label) return button;
+        }
+        return null;
+    }
+
+    void RefreshLessonArrow()
+    {
+        if (!displayingLesson || !questionVisible || lessonArrowObject == null
+            || lessonTargetButton == null || !lessonTargetButton.gameObject.activeInHierarchy)
+        {
+            if (lessonArrowObject != null && lessonArrowObject.activeSelf)
+                lessonArrowObject.SetActive(false);
+            return;
+        }
+
+        lessonArrowObject.SetActive(true);
+        RectTransform canvasRect = canvasRoot != null
+            ? canvasRoot.transform as RectTransform : null;
+        RectTransform targetRect = lessonTargetButton.transform as RectTransform;
+        if (canvasRect == null || targetRect == null) return;
+        Vector2 screenPoint = RectTransformUtility.WorldToScreenPoint(null, targetRect.position);
+        if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRect,
+            screenPoint, null, out Vector2 localPoint)) return;
+
+        // The cursor artwork points up-left. Keep its tip just off the button edge.
+        lessonArrowRect.anchoredPosition = localPoint + new Vector2(30f, -28f)
+            + Vector2.up * Mathf.Sin(Time.unscaledTime * 3f) * 4f;
+        lessonArrowObject.transform.SetAsLastSibling();
     }
 
     void PrepareAnswerOrder(MilestoneDefinition.ShiftQuestion question)
@@ -632,8 +826,11 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
         pendingQuestionIndex = -1;
         pendingEventToken = -1;
         questionResolved = false;
+        displayingLesson = false;
+        lessonTargetButton = null;
         restoredAnswerOrder = null;
         if (overlay != null) overlay.SetActive(false);
+        if (lessonArrowObject != null) lessonArrowObject.SetActive(false);
         questionVisible = false;
         visibleQuestionId = null;
         PromptStateChanged?.Invoke();
@@ -816,6 +1013,18 @@ public sealed class GusShiftQuestionManager : MonoBehaviour
         continueButton = CreateButton(actions.transform, "Continue", "Continue", 44f,
             GameUITheme.Positive, CloseQuestion);
         continueButton.gameObject.SetActive(false);
+
+        lessonArrowObject = new GameObject("GusLessonArrow", typeof(RectTransform), typeof(RawImage));
+        lessonArrowObject.transform.SetParent(canvasRoot.transform, false);
+        lessonArrowRect = lessonArrowObject.GetComponent<RectTransform>();
+        lessonArrowRect.anchorMin = lessonArrowRect.anchorMax = new Vector2(0.5f, 0.5f);
+        lessonArrowRect.pivot = new Vector2(0f, 1f);
+        lessonArrowRect.sizeDelta = new Vector2(58f, 58f);
+        RawImage lessonArrowImage = lessonArrowObject.GetComponent<RawImage>();
+        lessonArrowImage.texture = Resources.Load<Texture2D>("Cursors/KenneyUpLeftCursorOutlined");
+        lessonArrowImage.color = new Color32(255, 202, 48, 255);
+        lessonArrowImage.raycastTarget = false;
+        lessonArrowObject.SetActive(false);
         GameUITheme.ApplyToCanvas(questionCanvas);
         overlay.SetActive(false);
     }

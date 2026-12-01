@@ -6,7 +6,7 @@ using UnityEngine.Rendering.Universal;
 
 /// <summary>
 /// In-game clock and Sims-style speed control.
-/// Day runs 10 AM → 10 PM; 1 game hour = 1 real minute at 1x speed.
+/// Customer arrivals stop at 10 PM; the restaurant stays open until 10:30 PM to serve the remaining queue.
 /// Pause sets Time.timeScale to 0 (simulation freezes) but UI input and camera still work.
 /// </summary>
 public class GameTimeManager : MonoBehaviour
@@ -29,8 +29,10 @@ public class GameTimeManager : MonoBehaviour
     [Header("Day schedule")]
     [Tooltip("Hour the shift starts (24h). Default 10 = 10 AM.")]
     public int dayStartHour = 10;
-    [Tooltip("Hour the shift ends (24h). Default 22 = 10 PM.")]
+    [Tooltip("Hour the last customers may arrive (24h). Default 22 = 10 PM.")]
     public int dayEndHour = 22;
+    [Tooltip("Extra in-game minutes after the last arrival for serving the remaining queue.")]
+    public float customerServiceGraceMinutes = 30f;
 
     [Header("Timing")]
     [Tooltip("Real seconds per in-game hour at 1x speed.")]
@@ -64,7 +66,10 @@ public class GameTimeManager : MonoBehaviour
     int activeFastForwardRateIndex;
 
     float DayStartMinutes => dayStartHour * 60f;
-    float DayEndMinutes => dayEndHour * 60f;
+    public float CustomerArrivalCutoffMinutes => dayEndHour * 60f;
+    public float ShiftCloseMinutes => CustomerArrivalCutoffMinutes
+        + Mathf.Max(0f, customerServiceGraceMinutes);
+    float DayEndMinutes => ShiftCloseMinutes;
     float GameMinutesPerRealSecond => 60f / Mathf.Max(1f, realSecondsPerGameHour);
     public float CurrentFastForwardRate => GetFastForwardRate(activeFastForwardRateIndex);
     public float SelectedFastForwardRate => GetFastForwardRate(selectedFastForwardRateIndex);

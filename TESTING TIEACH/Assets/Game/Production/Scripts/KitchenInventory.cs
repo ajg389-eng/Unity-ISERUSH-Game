@@ -94,6 +94,7 @@ public class KitchenInventory : MonoBehaviour
             ResetIngredientUseHistory();
         usageWasPlanning = planning;
         if (Time.timeScale <= 0f || planning || OnboardingTutorial.IsMilestoneTwoPracticeActive
+            || !MilestoneFeatures.SupplyPlanningUnlocked
             || (GameTimeManager.Instance != null && GameTimeManager.Instance.IsShiftOver))
             return;
 
@@ -290,6 +291,10 @@ public class KitchenInventory : MonoBehaviour
     public int GetCount(ItemDefinition item)
     {
         if (item == null) return 0;
+        // Ingredient supply is automatic through Milestones 1 and 2. Present
+        // a full supply to production until the player unlocks supply planning.
+        if (!MilestoneFeatures.SupplyPlanningUnlocked && IsOrderItemUnlocked(item))
+            return MaxIngredientStock;
         if (OnboardingTutorial.IsMilestoneTwoPracticeActive)
             return MaxIngredientStock - (practiceStockUsed.TryGetValue(item, out int used) ? used : 0);
         foreach (var e in stock)
@@ -515,6 +520,10 @@ public class KitchenInventory : MonoBehaviour
     public bool TryConsume(ItemDefinition item, int amount = 1)
     {
         if (item == null || amount <= 0) return false;
+        // Before Milestone 3, the supplier automatically covers all ingredient
+        // use. Consumption becomes finite only when the player gets control.
+        if (!MilestoneFeatures.SupplyPlanningUnlocked && IsOrderItemUnlocked(item))
+            return true;
         if (OnboardingTutorial.IsMilestoneTwoPracticeActive)
         {
             int available = GetCount(item);
@@ -529,6 +538,24 @@ public class KitchenInventory : MonoBehaviour
         RecordIngredientUse(item, amount);
         ProductionManager.Instance?.NotifyProductionStateChanged();
         return true;
+    }
+
+    /// <summary>Removes stock for undoing a planning-phase ingredient purchase.</summary>
+    public bool TryRemovePurchasedStock(ItemDefinition item, int amount)
+    {
+        if (item == null || amount <= 0) return false;
+        IngredientStockEntry entry = EnsureEntry(item);
+        if (entry == null || entry.quantity < amount) return false;
+        entry.quantity -= amount;
+        ProductionManager.Instance?.NotifyProductionStateChanged();
+        return true;
+    }
+
+    public bool HasStoredStock(ItemDefinition item, int amount)
+    {
+        if (item == null || amount < 0) return false;
+        IngredientStockEntry entry = EnsureEntry(item);
+        return entry != null && entry.quantity >= amount;
     }
 
     public void AddStock(ItemDefinition item, int amount)

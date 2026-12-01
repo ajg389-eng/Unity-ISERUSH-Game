@@ -190,6 +190,7 @@ public class CustomerOrderConfig : ScriptableObject
     // to the current milestone objectives when restored.
     [System.NonSerialized] readonly HashSet<ItemDefinition> enabledMenuItems = new HashSet<ItemDefinition>();
     [System.NonSerialized] bool menuSelectionInitialized;
+    [System.NonSerialized] string menuSelectionMilestoneId;
     [System.NonSerialized] bool demandScheduleReady;
     [System.NonSerialized] int demandScheduleRevision;
     [System.NonSerialized] int demandCustomersPerMinute;
@@ -1079,6 +1080,9 @@ public class CustomerOrderConfig : ScriptableObject
     {
         enabledMenuItems.Clear();
         menuSelectionInitialized = savedNames != null;
+        menuSelectionMilestoneId = savedNames != null
+            ? GetActiveMilestoneMenuId(MilestoneProgressManager.Instance?.GetActiveMilestone())
+            : string.Empty;
         if (savedNames != null)
         {
             var names = new HashSet<string>();
@@ -1117,6 +1121,29 @@ public class CustomerOrderConfig : ScriptableObject
                 yield return mission.deliveredItem;
     }
 
+    internal List<ItemDefinition> GetFixedMilestoneMenuItems()
+    {
+        var items = new List<ItemDefinition>();
+        MilestoneDefinition milestone = MilestoneProgressManager.Instance?.GetActiveMilestone();
+        var seen = new HashSet<ItemDefinition>();
+        if (milestone?.isTutorial == true)
+        {
+            if (IsCustomerRecipeUnlocked(burgerBase)) items.Add(burgerBase);
+            return items;
+        }
+
+        foreach (ItemDefinition item in GetMilestoneDeliveryItems(milestone))
+            if (item != null && IsCustomerRecipeUnlocked(item) && seen.Add(item))
+                items.Add(item);
+        return items;
+    }
+
+    static string GetActiveMilestoneMenuId(MilestoneDefinition milestone)
+    {
+        if (milestone == null) return string.Empty;
+        return milestone.isTutorial ? "tutorial" : milestone.milestoneId ?? string.Empty;
+    }
+
     /// <summary>Sets the campaign menu from the active milestone's delivery tasks.</summary>
     public bool SyncMenuToActiveMilestoneObjectives(bool allowDuringShift = false)
     {
@@ -1136,13 +1163,17 @@ public class CustomerOrderConfig : ScriptableObject
                 requiredItems.Add(burgerBase);
             }
             requiredItems.RemoveWhere(item => !IsCustomerRecipeUnlocked(item));
-            changed = !enabledMenuItems.SetEquals(requiredItems);
-            if (changed)
+            string activeMilestoneId = GetActiveMilestoneMenuId(milestone);
+            if (!menuSelectionInitialized || menuSelectionMilestoneId != activeMilestoneId)
             {
+                changed = !enabledMenuItems.SetEquals(requiredItems);
                 enabledMenuItems.Clear();
                 enabledMenuItems.UnionWith(requiredItems);
             }
+            else
+                changed = enabledMenuItems.RemoveWhere(item => !requiredItems.Contains(item)) > 0;
             menuSelectionInitialized = true;
+            menuSelectionMilestoneId = activeMilestoneId;
         }
         else
         {
@@ -1152,6 +1183,7 @@ public class CustomerOrderConfig : ScriptableObject
                 changed |= enabledMenuItems.Add(burgerBase);
                 menuSelectionInitialized = true;
             }
+            menuSelectionMilestoneId = string.Empty;
         }
         if (!changed) return false;
         InvalidateDemandSchedule();
@@ -1163,6 +1195,7 @@ public class CustomerOrderConfig : ScriptableObject
     {
         enabledMenuItems.Clear();
         menuSelectionInitialized = false;
+        menuSelectionMilestoneId = string.Empty;
         InvalidateDemandSchedule();
     }
 
@@ -1187,12 +1220,14 @@ public class CustomerOrderConfig : ScriptableObject
     {
         if (GameTimeManager.Instance != null && GameTimeManager.Instance.IsShiftInProgress)
             return;
+        if (!IsCustomerRecipeUnlocked(item)) return;
         if (HasFixedMilestoneMenu)
         {
             SyncMenuToActiveMilestoneObjectives();
-            return;
+            if (!GetFixedMilestoneMenuItems().Contains(item)) return;
+            menuSelectionMilestoneId = GetActiveMilestoneMenuId(
+                MilestoneProgressManager.Instance?.GetActiveMilestone());
         }
-        if (!IsCustomerRecipeUnlocked(item)) return;
         menuSelectionInitialized = true;
         bool changed = enabled
             ? enabledMenuItems.Add(item)

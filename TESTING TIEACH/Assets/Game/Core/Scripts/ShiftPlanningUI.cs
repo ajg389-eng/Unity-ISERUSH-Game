@@ -91,6 +91,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
     {
         public GameObject root;
         public ItemDefinition item;
+        public Toggle menuEnabledToggle;
         public RawImage preview;
         public Image pickupDemandMetCheck;
         public TextMeshProUGUI itemName;
@@ -141,6 +142,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
     TextMeshProUGUI dayTitle;
     TextMeshProUGUI shiftDurationText;
     GameObject demandHeaderRow;
+    LayoutElement demandHeaderLeadingSpacer;
     GameObject demandRowsRoot;
     GameObject supplyPlanRoot;
     TextMeshProUGUI pooledSupplyRateText;
@@ -348,7 +350,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         {
             CustomerOrderConfig menu = ResolveOrderConfig();
             startShiftButton.interactable = OnboardingTutorial.CanStartShiftFromPlan
-                && menu != null && menu.HasEnabledItems;
+                && menu != null && (menu.HasEnabledItems || !OnboardingTutorial.IsActive);
         }
         if (Time.unscaledTime < nextLiveRefreshTime) return;
         nextLiveRefreshTime = Time.unscaledTime + LiveRefreshSeconds;
@@ -637,7 +639,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         planIntro.textWrappingMode = TextWrappingModes.Normal;
 
         shiftDurationText = CreateText(planBody.transform, "ShiftDuration",
-            "SHIFT LENGTH  10:00 AM–10:00 PM\n12 MINUTES AT 1x  |  SHIFT COST $0",
+            "ARRIVALS 10:00 AM-10:00 PM | CLOSE 10:30 PM\n12.5 MINUTES AT 1x  |  SHIFT COST $0",
             16f, FontStyles.Bold, 44f, Color.white);
 
         CreateText(planBody.transform, "DemandHeading", "MENU", 18f,
@@ -839,6 +841,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
     {
         GameObject row = CreateDemandColumnRow(parent, "DemandColumnHeader", DemandHeaderHeight);
         CreateDemandSpacer(row.transform, "PreviewHeaderSpacer", 44f);
+        demandHeaderLeadingSpacer = row.transform.GetChild(0).GetComponent<LayoutElement>();
         CreateDemandCell(row.transform, "ItemHeader", "ITEMS TO SERVE", DemandItemNameColumnWidth, false,
             DemandHeaderFontSize, TextAlignmentOptions.MidlineLeft, Color.white);
         CreateDemandCell(row.transform, "RateHeader", "DEMAND\n/MIN", DemandRateColumnWidth, false,
@@ -939,9 +942,38 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         preview.raycastTarget = false;
         pickupCheck.transform.SetAsLastSibling();
 
+        GameObject menuToggleRoot = new GameObject("MenuEnabled", typeof(RectTransform),
+            typeof(Image), typeof(Toggle), typeof(LayoutElement));
+        menuToggleRoot.transform.SetParent(rowRoot.transform, false);
+        LayoutElement menuToggleSize = menuToggleRoot.GetComponent<LayoutElement>();
+        menuToggleSize.minWidth = menuToggleSize.preferredWidth = 24f;
+        menuToggleSize.minHeight = menuToggleSize.preferredHeight = 24f;
+        Image menuToggleBackground = menuToggleRoot.GetComponent<Image>();
+        menuToggleBackground.color = GameUITheme.Surface;
+        menuToggleBackground.raycastTarget = true;
+        GameObject menuCheckObject = new GameObject("Checkmark", typeof(RectTransform), typeof(Image));
+        menuCheckObject.transform.SetParent(menuToggleRoot.transform, false);
+        RectTransform menuCheckRect = (RectTransform)menuCheckObject.transform;
+        menuCheckRect.anchorMin = Vector2.zero;
+        menuCheckRect.anchorMax = Vector2.one;
+        menuCheckRect.offsetMin = new Vector2(3f, 3f);
+        menuCheckRect.offsetMax = new Vector2(-3f, -3f);
+        Image menuCheckImage = menuCheckObject.GetComponent<Image>();
+        menuCheckImage.sprite = GameIconLibrary.GetSprite(GameIconId.Checkmark);
+        menuCheckImage.preserveAspect = true;
+        menuCheckImage.color = new Color(0.35f, 1f, 0.65f, 1f);
+        menuCheckImage.raycastTarget = false;
+        Toggle menuEnabledToggle = menuToggleRoot.GetComponent<Toggle>();
+        menuEnabledToggle.targetGraphic = menuToggleBackground;
+        menuEnabledToggle.graphic = menuCheckImage;
+        menuEnabledToggle.isOn = true;
+        menuToggleRoot.transform.SetAsFirstSibling();
+        GameUITheme.ApplyTo(menuToggleRoot.transform);
+
         DemandRow row = new DemandRow
         {
             root = rowRoot,
+            menuEnabledToggle = menuEnabledToggle,
             preview = preview,
             pickupDemandMetCheck = pickupCheck,
             itemName = CreateDemandCell(rowRoot.transform, "ItemName", string.Empty,
@@ -958,6 +990,14 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         row.itemName.fontSizeMin = 13f;
         row.itemName.fontSizeMax = 19f;
         row.itemName.overflowMode = TextOverflowModes.Ellipsis;
+        row.menuEnabledToggle.onValueChanged.AddListener(isOn =>
+        {
+            CustomerOrderConfig config = ResolveOrderConfig();
+            if (!IsPlanning || config == null || row.item == null) return;
+            config.SetItemEnabled(row.item, isOn);
+            GameSaveSlots.SaveEnabledMenuSelection(config);
+            RefreshPlan();
+        });
         row.menuToggle = CreateCompactButton(rowRoot.transform, "ToggleMenuItem", "Add",
             34f, 12f, HudTabColors.Strip);
         LayoutElement menuButtonSize = row.menuToggle.GetComponent<LayoutElement>();
@@ -1385,6 +1425,11 @@ public sealed class ShiftPlanningUI : MonoBehaviour
 
         config.SyncMenuToActiveMilestoneObjectives();
         bool fixedMenu = config.HasFixedMilestoneMenu;
+        if (demandHeaderLeadingSpacer != null)
+        {
+            float leadingWidth = fixedMenu ? 72f : 44f;
+            demandHeaderLeadingSpacer.minWidth = demandHeaderLeadingSpacer.preferredWidth = leadingWidth;
+        }
         bool canEdit = !fixedMenu && !OnboardingTutorial.IsActive;
         editMenuButton.gameObject.SetActive(canEdit);
         editingMenu &= canEdit;
@@ -1422,7 +1467,9 @@ public sealed class ShiftPlanningUI : MonoBehaviour
             selectedGoalItem = goalItems[0];
         selectedGoalItemName = selectedGoalItem != null ? selectedGoalItem.itemName : string.Empty;
 
-        List<ItemDefinition> visibleMenu = goalItems;
+        List<ItemDefinition> visibleMenu = fixedMenu
+            ? config.GetFixedMilestoneMenuItems()
+            : goalItems;
         if (editingMenu)
         {
             visibleMenu = new List<ItemDefinition>();
@@ -1441,16 +1488,21 @@ public sealed class ShiftPlanningUI : MonoBehaviour
             for (int i = 0; i < visibleItems; i++)
             {
                 ItemDefinition item = visibleMenu[i];
+                bool itemEnabled = config.IsItemEnabled(item);
                 float rate = config.GetCustomerDemandPerMinute(item);
-                int shiftTotal = Mathf.RoundToInt(rate * GetShiftDurationMinutes());
+                int shiftTotal = itemEnabled
+                    ? Mathf.RoundToInt(rate * GetShiftDurationMinutes()) : 0;
                 DemandRow row = demandRows[i];
                 row.item = item;
+                row.menuEnabledToggle.gameObject.SetActive(fixedMenu);
+                row.menuEnabledToggle.interactable = !OnboardingTutorial.IsActive;
+                row.menuEnabledToggle.SetIsOnWithoutNotify(itemEnabled);
                 row.preview.texture = GetMenuItemPreview(item);
                 row.preview.enabled = row.preview.texture != null;
                 row.itemName.text = item.itemName;
-                row.rate.text = rate.ToString("0.#") + "/min";
+                row.rate.text = itemEnabled ? rate.ToString("0.#") + "/min" : "OFF";
                 row.predictedRate.text = FormatPredictedOutputRate(item);
-                row.shiftTotal.text = shiftTotal.ToString("N0");
+                row.shiftTotal.text = itemEnabled ? shiftTotal.ToString("N0") : "-";
                 RefreshPickupDemandCheck(row, config);
                 row.shiftTotal.gameObject.SetActive(!editingMenu);
                 row.menuToggle.gameObject.SetActive(editingMenu);
@@ -1471,7 +1523,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
 
         if (startShiftButton != null)
             startShiftButton.interactable = OnboardingTutorial.CanStartShiftFromPlan
-                && config.HasEnabledItems;
+                && (config.HasEnabledItems || !OnboardingTutorial.IsActive);
         RefreshSupplyPlan();
         FitPlanPanel();
     }
@@ -1604,12 +1656,15 @@ public sealed class ShiftPlanningUI : MonoBehaviour
     {
         string summary;
         if (timeManager == null)
-            summary = "SHIFT LENGTH\n12 MINUTES AT 1x";
+            summary = "ARRIVALS 10:00 AM–10:00 PM | CLOSE 10:30 PM\n12.5 MINUTES AT 1x";
         else
         {
-            float durationMinutes = GetShiftDurationMinutes();
-            summary = "SHIFT LENGTH  " + FormatShiftHour(timeManager.dayStartHour)
+            float durationMinutes = (timeManager.ShiftCloseMinutes
+                - timeManager.dayStartHour * 60f)
+                * Mathf.Max(1f, timeManager.realSecondsPerGameHour) / 3600f;
+            summary = "ARRIVALS " + FormatShiftHour(timeManager.dayStartHour)
                 + "–" + FormatShiftHour(timeManager.dayEndHour)
+                + " | CLOSE " + FormatShiftClock(timeManager.ShiftCloseMinutes)
                 + "\n" + durationMinutes.ToString("0.#") + " MINUTES AT 1x";
         }
 
@@ -1624,6 +1679,16 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         int hour12 = hour % 12;
         if (hour12 == 0) hour12 = 12;
         return hour12 + ":00 " + (hour < 12 ? "AM" : "PM");
+    }
+
+    static string FormatShiftClock(float minutesFromMidnight)
+    {
+        int totalMinutes = Mathf.FloorToInt(minutesFromMidnight + 0.01f);
+        int hour24 = ((totalMinutes / 60) % 24 + 24) % 24;
+        int hour12 = hour24 % 12;
+        if (hour12 == 0) hour12 = 12;
+        return hour12 + ":" + (totalMinutes % 60).ToString("00")
+            + " " + (hour24 < 12 ? "AM" : "PM");
     }
 
     void SetDemandEmptyState(string message)
@@ -1679,7 +1744,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
             ? Mathf.Max(240f, canvasRect.rect.height - 40f)
             : Mathf.Max(240f, Screen.height - 40f);
         float availableWidth = canvasRect != null ? canvasRect.rect.width : Screen.width;
-        float demandTableWidth = 44f + DemandItemNameColumnWidth + DemandRateColumnWidth
+        float demandTableWidth = 72f + DemandItemNameColumnWidth + DemandRateColumnWidth
             + PredictedRateColumnWidth + ShiftTotalColumnWidth + 16f;
         float planContentWidth = demandTableWidth + 36f;
         float width = IsPlanCompact
@@ -1695,7 +1760,9 @@ public sealed class ShiftPlanningUI : MonoBehaviour
 
     void StartShift()
     {
-        if (!OnboardingTutorial.CanStartShiftFromPlan || ResolveOrderConfig()?.HasEnabledItems != true) return;
+        CustomerOrderConfig config = ResolveOrderConfig();
+        if (!OnboardingTutorial.CanStartShiftFromPlan || config == null
+            || (!config.HasEnabledItems && OnboardingTutorial.IsActive)) return;
         if (TryGetStartShiftWarnings(out List<string> warnings)
             && ShowStartShiftWarning(warnings)) return;
         BeginShift();

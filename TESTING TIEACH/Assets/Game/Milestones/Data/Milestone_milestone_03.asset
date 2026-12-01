@@ -145,7 +145,43 @@ MonoBehaviour:
     - "Whether every delivery rate stayed the same"
     correctAnswerIndex: 0
     explanation: "Watch the ingredient you adjusted to see whether the new plan covers its use."
-  shiftLessons: []
+  - questionId: material_requirements
+    prompt: "What does an ingredient's Need / Shift estimate tell you?"
+    answers:
+    - "How much the planned production is expected to use during the shift"
+    - "How much the supplier can deliver in total"
+    - "How much food customers have already collected"
+    correctAnswerIndex: 0
+    explanation: "Need / Shift forecasts ingredient use from the planned production demand."
+  - questionId: supplier_capacity
+    prompt: "Supplier capacity is shared and already full. How can you raise the milk delivery rate?"
+    answers:
+    - "Reduce another ingredient's rate to make room"
+    - "Raise every ingredient's rate together"
+    - "Increase station output targets"
+    correctAnswerIndex: 0
+    explanation: "All ingredient rates draw from the same supplier capacity."
+  - questionId: inventory_buffer
+    prompt: "Why keep some stock beyond the exact forecasted ingredient need?"
+    answers:
+    - "A small buffer can cover variation in use or delivery timing"
+    - "Extra stock always increases production capacity"
+    - "Stock replaces the need to connect a flow"
+    correctAnswerIndex: 0
+    explanation: "A practical buffer helps protect production from small changes or delays, within the storage limit."
+  shiftLessons:
+  - lessonId: material_requirements
+    title: Material Requirements
+    explanation: "Material requirements estimate the ingredients needed for planned output. Compare Need / Shift with stock before setting delivery rates."
+    target: 0
+  - lessonId: supplier_capacity
+    title: Supplier Capacity
+    explanation: "Supplier capacity is a shared limit across ingredients. Raising one delivery rate may mean lowering another."
+    target: 0
+  - lessonId: inventory_buffer
+    title: Inventory Buffer
+    explanation: "A small stock buffer can cover variation in use or delivery timing. Balance protection against the storage limit and supplier capacity."
+    target: 0
   missionDatabase: {fileID: 0}
   quiz: {fileID: 0}
   unlocks: []

@@ -148,7 +148,43 @@ MonoBehaviour:
     - "Change the cutting recipe in Recipes"
     correctAnswerIndex: 0
     explanation: "The Pantry's station settings control what it supplies."
-  shiftLessons: []
+  - questionId: process_flow
+    prompt: "In ISE, what is a process flow?"
+    answers:
+    - "The connected steps that turn inputs into a finished item"
+    - "A list of stations, regardless of how they are connected"
+    - "The number of workers hired for the shift"
+    correctAnswerIndex: 0
+    explanation: "A process flow follows work from its inputs through each operation to the finished output."
+  - questionId: bottleneck
+    prompt: "What does the bottleneck determine in a production process?"
+    answers:
+    - "The maximum output rate of the whole process"
+    - "The total number of stations in the kitchen"
+    - "How much inventory the Pantry can store"
+    correctAnswerIndex: 0
+    explanation: "The slowest constrained step limits the rate the full process can produce."
+  - questionId: throughput
+    prompt: "In this game, what does production throughput measure?"
+    answers:
+    - "Finished items delivered to Pickup per minute"
+    - "Ingredients currently stored in the Pantry"
+    - "The number of workers assigned to a flow"
+    correctAnswerIndex: 0
+    explanation: "Throughput is the rate of completed output, measured here at Pickup."
+  shiftLessons:
+  - lessonId: process_flow
+    title: Process Flow
+    explanation: "A process flow is the connected path that transforms ingredients into a finished item. Follow each handoff from input to Pickup."
+    target: 3
+  - lessonId: bottleneck
+    title: Bottleneck
+    explanation: "The bottleneck is the step that limits the whole line's output. Find where work waits, then check which station cannot keep up."
+    target: 1
+  - lessonId: throughput
+    title: Throughput
+    explanation: "Throughput is completed output over time. Here, track items delivered to Pickup each minute to see what the line actually produces."
+    target: 0
   missionDatabase: {fileID: 0}
   quiz: {fileID: 0}
   unlocks: []

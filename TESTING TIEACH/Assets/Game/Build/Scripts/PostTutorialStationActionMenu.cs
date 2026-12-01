@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// Independent post-tutorial Move/Store menu. It shares BuildPlacer's selection
+/// Independent post-tutorial Move/Store/Delete menu. It shares BuildPlacer's selection
 /// and action methods, but owns a separate screen-space canvas from the tutorial bar.
 /// </summary>
 public sealed class PostTutorialStationActionMenu : MonoBehaviour
@@ -23,6 +23,7 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
     TextMeshProUGUI removalLabel;
     GameObject instructionPanel;
     Button moveButton;
+    Button storeButton;
     Button deleteButton;
     internal Button DeleteButton => deleteButton;
     float messageUntil;
@@ -185,15 +186,21 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
         moveButton = transform.Find("Move")?.GetComponent<Button>();
         if (moveButton == null)
             moveButton = CreateButton("Move", "Move", () => placer?.BeginMoveSelected());
+        storeButton = transform.Find("Store")?.GetComponent<Button>();
+        if (storeButton == null)
+            storeButton = CreateButton("Store", "Store", () => placer?.StoreSelectedStations());
         deleteButton = transform.Find("Delete")?.GetComponent<Button>();
         if (deleteButton == null)
-            deleteButton = CreateButton("Delete", "Store", () => placer?.RemoveSelectedStations());
+            deleteButton = CreateButton("Delete", "Delete", () => placer?.RemoveSelectedStations());
         removalLabel = deleteButton.GetComponentInChildren<TextMeshProUGUI>(true);
 
         GameUITheme.ApplyTo(transform);
         Image moveImage = moveButton != null ? moveButton.GetComponent<Image>() : null;
         if (moveImage != null) moveImage.color = GameUITheme.Positive;
         moveButton?.GetComponent<GameUIThemeHoverFeedback>()?.SetBaseColor(GameUITheme.Positive);
+        Image storeImage = storeButton != null ? storeButton.GetComponent<Image>() : null;
+        if (storeImage != null) storeImage.color = GameUITheme.Surface;
+        storeButton?.GetComponent<GameUIThemeHoverFeedback>()?.SetBaseColor(GameUITheme.Surface);
         Image deleteImage = deleteButton != null ? deleteButton.GetComponent<Image>() : null;
         if (deleteImage != null) deleteImage.color = GameUITheme.Danger;
         deleteButton?.GetComponent<GameUIThemeHoverFeedback>()?.SetBaseColor(GameUITheme.Danger);
@@ -345,8 +352,9 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
 
         float width = Mathf.Min(340f, Mathf.Max(280f, canvasWidth - 16f));
         ((RectTransform)transform).sizeDelta = new Vector2(width, 54f);
-        float buttonWidth = Mathf.Max(110f, (width - 40f) * 0.5f);
+        float buttonWidth = Mathf.Max(76f, (width - 24f - 16f) / 3f);
         SetButtonWidth(moveButton, buttonWidth);
+        SetButtonWidth(storeButton, buttonWidth);
         SetButtonWidth(deleteButton, buttonWidth);
         if (instructionPanel != null)
         {
@@ -391,7 +399,7 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
             displayedDragging = placer.IsDragging;
             displayedFixedDoorSelected = fixedDoorSelected;
             selectionLabel.text = count == 0
-                ? "Select a station"
+                ? "Click a station or drag an empty tile"
                 : fixedDoorSelected && count == 1 ? "Entrance door is fixed"
                 : fixedDoorSelected ? count + " selected  |  Entrance door is fixed"
                 : placer.IsDragging ? "Click a tile to place"
@@ -407,12 +415,9 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
         bool canEdit = IsPostTutorialBuildMode && planPhase && count > 0
             && !fixedDoorSelected && !placer.IsDragging && !placer.IsPlacing;
         if (moveButton != null) moveButton.interactable = canEdit;
+        if (storeButton != null) storeButton.interactable = canEdit;
         if (deleteButton != null) deleteButton.interactable = canEdit;
-        if (removalLabel != null)
-        {
-            string label = OnboardingTutorial.IsBuildTutorialActive ? "Delete" : "Store";
-            if (removalLabel.text != label) removalLabel.text = label;
-        }
+        if (removalLabel != null && removalLabel.text != "Delete") removalLabel.text = "Delete";
         bool hasActionContent = count > 0 || placementInstructionActive
             || (messageLabel != null && messageLabel.gameObject.activeSelf);
         SetVisible(IsPostTutorialBuildMode && hasActionContent);

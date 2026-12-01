@@ -180,8 +180,35 @@ public class PurchaseUndoManager : MonoBehaviour
         }
     }
 
-    public bool TryStorePlacedStation(GameObject placed, int? practiceRefund = null)
+    public bool TryStorePlacedStation(GameObject placed)
     {
+        if (placed == null || !placed.activeInHierarchy) return false;
+        ItemDefinition item = placed.GetComponent<PlacedBuildItem>()?.itemDefinition
+            ?? placed.GetComponent<CounterMountedItem>()?.itemDefinition
+            ?? placed.GetComponent<GroundPickupStationPlacement>()?.GetItemDefinition();
+        InventoryManager inventory = FindFirstObjectByType<InventoryManager>();
+        if (item == null || inventory == null || !inventory.allItems.Contains(item))
+            return false;
+
+        int recordIndex = stack.FindLastIndex(entry => entry.kind == Kind.Station
+            && entry.station.placed == placed);
+        if (!RemovePlacedStation(placed)) return false;
+
+        inventory.AddOne(item);
+        if (recordIndex >= 0)
+        {
+            Entry entry = stack[recordIndex];
+            entry.station.placed = null;
+            stack[recordIndex] = entry;
+        }
+        inventory.RefreshPlacedStationCounts();
+        RefreshRelatedUi();
+        return true;
+    }
+
+    public bool TryDeletePlacedStation(GameObject placed, out int refund)
+    {
+        refund = 0;
         if (placed == null || !placed.activeInHierarchy) return false;
         ItemDefinition item = placed.GetComponent<PlacedBuildItem>()?.itemDefinition
             ?? placed.GetComponent<CounterMountedItem>()?.itemDefinition
@@ -192,24 +219,19 @@ public class PurchaseUndoManager : MonoBehaviour
 
         int recordIndex = stack.FindLastIndex(entry => entry.kind == Kind.Station
             && entry.station.placed == placed);
-        if (practiceRefund.HasValue)
-        {
-            StationRecord record = recordIndex >= 0 ? stack[recordIndex].station
-                : new StationRecord { item = item, placed = placed, paid = practiceRefund.Value };
-            if (!UndoStation(record)) return false;
-            if (recordIndex >= 0) stack.RemoveAt(recordIndex);
-        }
-        else
-        {
-            if (!RemovePlacedStation(placed)) return false;
-            inventory.AddOne(item);
-            if (recordIndex >= 0)
-            {
-                Entry entry = stack[recordIndex];
-                entry.station.placed = null;
-                stack[recordIndex] = entry;
-            }
-        }
+
+        if (!RemovePlacedStation(placed)) return false;
+
+        // Deleting always removes the station from the acquired count, so the
+        // next copy returns to its lower price tier. Refund half the catalog
+        // price, independent of the escalated price paid for this copy.
+        refund = Mathf.RoundToInt(Mathf.Max(0, item.price) * 0.5f);
+        inventory.NotifyPurchaseUndone(item);
+        if (recordIndex >= 0)
+            stack.RemoveAt(recordIndex);
+
+        if (refund > 0)
+            FindFirstObjectByType<MoneyManager>()?.AddMoney(refund);
 
         RefreshRelatedUi();
         return true;
@@ -388,11 +410,11 @@ public class PurchaseUndoManager : MonoBehaviour
             return true;
         }
 
-        if (inventory == null || rec.item == null)
+        if (rec.item == null)
             return false;
-        if (!inventory.TryConsumeOne(rec.item))
+        if (inventory == null || !inventory.TryConsumeOne(rec.item))
             return false;
-        inventory.NotifyPurchaseUndone(rec.item);
+        inventory?.NotifyPurchaseUndone(rec.item);
         if (money != null)
             money.AddMoney(rec.paid);
         return true;
@@ -434,11 +456,12 @@ public class PurchaseUndoManager : MonoBehaviour
         }
 
         for (int i = 0; i < rec.items.Count; i++)
-            if (!kitchen.Has(rec.items[i], rec.amounts[i]))
+            if (!kitchen.HasStoredStock(rec.items[i], rec.amounts[i]))
                 return false;
 
         for (int i = 0; i < rec.items.Count; i++)
-            kitchen.TryConsume(rec.items[i], rec.amounts[i]);
+            if (!kitchen.TryRemovePurchasedStock(rec.items[i], rec.amounts[i]))
+                return false;
 
         var money = FindFirstObjectByType<MoneyManager>();
         if (money != null)

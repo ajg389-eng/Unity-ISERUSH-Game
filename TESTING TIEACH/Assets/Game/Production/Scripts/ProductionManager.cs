@@ -1859,13 +1859,16 @@ public partial class ProductionManager : MonoBehaviour
         return emp;
     }
 
-    /// <summary>The first worker is free. Each later hire costs more than the previous one.</summary>
+    /// <summary>
+    /// The first worker is free. Hire price follows the current staff size, so
+    /// firing workers lowers the price of hiring again.
+    /// </summary>
     public int GetHireCost()
     {
-        int previousHires = Mathf.Max(totalWorkersHired, HiredWorkerCount);
-        if (previousHires <= 0) return 0;
-        int paidHires = previousHires - 1;
-        return Mathf.Max(0, hireCost + paidHires * Mathf.Max(0, workerHireCostIncrease));
+        int currentWorkers = HiredWorkerCount;
+        if (currentWorkers <= 0) return 0;
+        int previousPaidWorkers = currentWorkers - 1;
+        return Mathf.Max(0, hireCost + previousPaidWorkers * Mathf.Max(0, workerHireCostIncrease));
     }
 
     public int GetShiftPayrollCost()

@@ -24,6 +24,7 @@ public class BuildPlacer : MonoBehaviour
     ItemDefinition recommendedSupplyItem;
     GameObject recommendedFlowAnchorStation;
     bool recommendedStationFeedsAnchor;
+    bool cancelAfterSingleRecommendedPlacement;
     private GameObject ghost;
     /// <summary>0, 1, 2, 3 = 0�, 90�, 180�, 270� around Y. Used while placing.</summary>
     private int placementRotation;
@@ -66,6 +67,15 @@ public class BuildPlacer : MonoBehaviour
     CustomerWallDoor.WallSide lastDoorPreviewWallSide;
     readonly List<GameObject> selectedObjects = new List<GameObject>();
     readonly List<GroupMoveMember> groupMoveMembers = new List<GroupMoveMember>();
+    readonly List<GameObject> boxSelectionCandidates = new List<GameObject>();
+    readonly HashSet<GameObject> boxSelectionCandidateSet = new HashSet<GameObject>();
+    bool boxSelectionPending;
+    bool boxSelectionActive;
+    bool boxSelectionAdditive;
+    Vector2 boxSelectionStart;
+    Canvas boxSelectionCanvas;
+    RectTransform boxSelectionRect;
+    Image boxSelectionImage;
     BuildStationActionBar actionBar;
     PostTutorialStationActionMenu postTutorialActionMenu;
     Canvas placementCostCanvas;
@@ -203,6 +213,7 @@ public class BuildPlacer : MonoBehaviour
         bool unifiedStationWorkspace = MainHudTabs.IsKitchenWorkspaceOpen;
         if (modeManager.CurrentMode != GameModeManager.Mode.Build && !unifiedStationWorkspace)
         {
+            CancelBoxSelection();
             CancelPlacement();
             CancelDrag();
             ClearStationSelection();
@@ -211,6 +222,7 @@ public class BuildPlacer : MonoBehaviour
 
         if (IsStationEditingLocked)
         {
+            CancelBoxSelection();
             CancelPlacement();
             CancelDrag();
             actionBar?.Refresh();
@@ -232,12 +244,15 @@ public class BuildPlacer : MonoBehaviour
 
         // Cancel (placement or drag). Only consume Escape when there is something to cancel
         // so the pause menu can still open in Build mode.
-        if (!UIInputFocusGuard.IsTyping && Input.GetKeyDown(KeyCode.Escape) && (IsDragging || IsPlacing))
+        if (!UIInputFocusGuard.IsTyping && Input.GetKeyDown(KeyCode.Escape)
+            && (IsDragging || IsPlacing || boxSelectionPending || boxSelectionActive))
         {
             if (PauseMenuUI.IsOpen)
                 return;
 
-            if (IsDragging)
+            if (boxSelectionPending || boxSelectionActive)
+                CancelBoxSelection();
+            else if (IsDragging)
                 CancelDrag();
             else
                 CancelPlacement();
@@ -252,7 +267,8 @@ public class BuildPlacer : MonoBehaviour
         // Block only the visible Inventory / Management rectangles. Transparent
         // full-screen canvas roots must not prevent interaction with the world.
         // Allow placement on tiles beneath the hidden HUD.
-        if (!IsDragging && (UIInputFocusGuard.IsPointerOverBlockingPanel
+        if (!IsDragging && !boxSelectionPending && !boxSelectionActive
+            && (UIInputFocusGuard.IsPointerOverBlockingPanel
             || (actionBar != null && actionBar.IsPointerOver)
             || (postTutorialActionMenu != null && postTutorialActionMenu.IsPointerOver))) return;
 
@@ -360,6 +376,16 @@ public class BuildPlacer : MonoBehaviour
         // ---- Placing new item from inventory ----
         if (!IsPlacing)
         {
+            if (boxSelectionPending || boxSelectionActive)
+            {
+                UpdateBoxSelectionGesture();
+                return;
+            }
+
+            if (Input.GetMouseButtonDown(0) && !PauseMenuUI.IsOpen
+                && TryBeginBoxSelection())
+                return;
+
             if (Input.GetMouseButtonDown(0) && !unifiedStationWorkspace)
                 TrySelectStation();
             return;
@@ -466,6 +492,8 @@ public class BuildPlacer : MonoBehaviour
     {
         if (placementCostCanvas != null)
             Destroy(placementCostCanvas.gameObject);
+        if (boxSelectionCanvas != null)
+            Destroy(boxSelectionCanvas.gameObject);
     }
 
     void RefreshPlacementCostCursor()
@@ -542,6 +570,7 @@ public class BuildPlacer : MonoBehaviour
         recommendedSupplyItem = null;
         recommendedFlowAnchorStation = null;
         recommendedStationFeedsAnchor = false;
+        cancelAfterSingleRecommendedPlacement = false;
         if (GameTimeManager.Instance != null && GameTimeManager.Instance.IsShiftInProgress) return;
         if (item == null || item.prefab == null) return;
         bool shakeStationLocked = item.IsTieredStation && item.stationFamily == "Shake Station"
@@ -599,6 +628,7 @@ public class BuildPlacer : MonoBehaviour
         recommendedSupplyItem = supplyItem;
         recommendedFlowAnchorStation = flowAnchorStation;
         recommendedStationFeedsAnchor = stationFeedsAnchor;
+        cancelAfterSingleRecommendedPlacement = true;
     }
 
     static int GetInitialPlacementRotation(ItemDefinition item)
@@ -620,6 +650,7 @@ public class BuildPlacer : MonoBehaviour
         recommendedSupplyItem = null;
         recommendedFlowAnchorStation = null;
         recommendedStationFeedsAnchor = false;
+        cancelAfterSingleRecommendedPlacement = false;
         hasDoorPreviewWallLocation = false;
 
         if (ghost)
@@ -1102,7 +1133,7 @@ public class BuildPlacer : MonoBehaviour
         Sfx.Play(SfxId.BuildPlace);
         PurchaseUndoManager.Ensure()?.NotifyStationPlaced(placingItem, placed);
         ConnectRecommendedStationFlow(placed);
-        CancelPlacementIfOutOfStock();
+        FinishPlacementIfNeeded();
     }
 
     bool TryGetFloorAimPoint(out Vector3 aim)
@@ -1198,6 +1229,256 @@ public class BuildPlacer : MonoBehaviour
         originY = Mathf.RoundToInt(cy - sizeY * 0.5f);
         return originX >= 0 && originX + sizeX <= grid.Width && originY >= 0 && originY + sizeY <= grid.Height;
     }
+
+    bool TryBeginBoxSelection()
+    {
+        if (GetStationUnderPointer() != null
+            || !TryGetFloorAimPoint(out Vector3 aim)
+            || !grid.WorldToCell(aim, out int cellX, out int cellY))
+            return false;
+
+        Node node = grid.Nodes != null ? grid.Nodes[cellX, cellY] : null;
+        if (node == null || !node.walkable || node.occupied
+            || node.interactionBuildReservationCount > 0)
+            return false;
+
+        boxSelectionPending = true;
+        boxSelectionActive = false;
+        boxSelectionAdditive = IsAdditiveSelectionModifierDown();
+        boxSelectionStart = Input.mousePosition;
+        return true;
+    }
+
+    void UpdateBoxSelectionGesture()
+    {
+        if (!boxSelectionPending && !boxSelectionActive) return;
+
+        Vector2 current = Input.mousePosition;
+        if (Input.GetMouseButton(0))
+        {
+            if (!boxSelectionActive
+                && (current - boxSelectionStart).sqrMagnitude >= 64f)
+            {
+                boxSelectionPending = false;
+                boxSelectionActive = true;
+                EnsureBoxSelectionVisuals();
+                if (boxSelectionCanvas != null)
+                    boxSelectionCanvas.gameObject.SetActive(true);
+            }
+
+            if (boxSelectionActive)
+                UpdateBoxSelectionVisual(current);
+            return;
+        }
+
+        if (!Input.GetMouseButtonUp(0))
+        {
+            CancelBoxSelection();
+            return;
+        }
+
+        if (boxSelectionActive)
+        {
+            UpdateBoxSelectionVisual(current);
+            ApplyBoxSelection();
+        }
+        else if (!boxSelectionAdditive)
+            ClearStationSelection();
+
+        CancelBoxSelection();
+    }
+
+    void EnsureBoxSelectionVisuals()
+    {
+        if (boxSelectionCanvas != null) return;
+
+        GameObject canvasObject = new GameObject("StationDragSelectionCanvas",
+            typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler));
+        boxSelectionCanvas = canvasObject.GetComponent<Canvas>();
+        boxSelectionCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        boxSelectionCanvas.overrideSorting = true;
+        boxSelectionCanvas.sortingOrder = 3100;
+        CanvasScaler scaler = canvasObject.GetComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ConstantPixelSize;
+
+        GameObject boxObject = new GameObject("SelectionArea",
+            typeof(RectTransform), typeof(Image), typeof(Outline));
+        boxObject.transform.SetParent(canvasObject.transform, false);
+        boxSelectionRect = boxObject.GetComponent<RectTransform>();
+        boxSelectionRect.anchorMin = boxSelectionRect.anchorMax = new Vector2(0.5f, 0.5f);
+        boxSelectionRect.pivot = new Vector2(0.5f, 0.5f);
+        boxSelectionImage = boxObject.GetComponent<Image>();
+        boxSelectionImage.color = new Color32(92, 211, 143, 38);
+        boxSelectionImage.raycastTarget = false;
+        Outline outline = boxObject.GetComponent<Outline>();
+        outline.effectColor = new Color32(105, 239, 159, 235);
+        outline.effectDistance = new Vector2(2f, -2f);
+        outline.useGraphicAlpha = true;
+        canvasObject.SetActive(false);
+    }
+
+    void UpdateBoxSelectionVisual(Vector2 current)
+    {
+        if (boxSelectionRect == null) return;
+        Vector2 min = Vector2.Min(boxSelectionStart, current);
+        Vector2 max = Vector2.Max(boxSelectionStart, current);
+        boxSelectionRect.anchoredPosition = (min + max) * 0.5f
+            - new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
+        boxSelectionRect.sizeDelta = max - min;
+    }
+
+    void ApplyBoxSelection()
+    {
+        Camera camera = Camera.main;
+        if (camera == null) return;
+        Vector2 current = Input.mousePosition;
+        Rect selectionRect = Rect.MinMaxRect(
+            Mathf.Min(boxSelectionStart.x, current.x),
+            Mathf.Min(boxSelectionStart.y, current.y),
+            Mathf.Max(boxSelectionStart.x, current.x),
+            Mathf.Max(boxSelectionStart.y, current.y));
+
+        CollectBoxSelectionCandidates();
+        if (!boxSelectionAdditive)
+            ClearStationSelection();
+
+        int added = 0;
+        for (int i = 0; i < boxSelectionCandidates.Count; i++)
+        {
+            GameObject candidate = boxSelectionCandidates[i];
+            if (candidate == null || selectedObjects.Contains(candidate)
+                || !GetProjectedSelectionBounds(candidate, camera, out Rect stationRect)
+                || !selectionRect.Overlaps(stationRect))
+                continue;
+
+            selectedObjects.Add(candidate);
+            StationSelectionHighlight.EnsureOn(candidate)?.SetSelected(true);
+            added++;
+        }
+
+        if (added > 0) Sfx.Play(SfxId.UiClick);
+        actionBar?.Refresh();
+        postTutorialActionMenu?.Refresh();
+    }
+
+    void CollectBoxSelectionCandidates()
+    {
+        boxSelectionCandidates.Clear();
+        boxSelectionCandidateSet.Clear();
+
+        PlacedBuildItem[] placedItems = FindObjectsByType<PlacedBuildItem>(
+            FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+        foreach (PlacedBuildItem placed in placedItems)
+            AddBoxSelectionCandidate(placed != null ? placed.gameObject : null);
+
+        CounterMountedItem[] mountedItems = FindObjectsByType<CounterMountedItem>(
+            FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+        foreach (CounterMountedItem mounted in mountedItems)
+            AddBoxSelectionCandidate(mounted != null ? mounted.gameObject : null);
+
+        GroundPickupStationPlacement[] pickupStations = FindObjectsByType<GroundPickupStationPlacement>(
+            FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+        foreach (GroundPickupStationPlacement pickup in pickupStations)
+            AddBoxSelectionCandidate(pickup != null ? pickup.gameObject : null);
+    }
+
+    void AddBoxSelectionCandidate(GameObject candidate)
+    {
+        if (candidate == null) return;
+
+        StationNode stationNode = FindStationOnBuildObject(candidate);
+        CounterMountedItem mounted = candidate.GetComponent<CounterMountedItem>();
+        bool isStation = stationNode != null
+            || candidate.GetComponent<GroundPickupStationPlacement>() != null
+            || (mounted != null && inventory != null
+                && inventory.IsStationItemDefinition(mounted.itemDefinition));
+        if (!isStation) return;
+
+        PlacedBuildItem placed = candidate.GetComponent<PlacedBuildItem>();
+        GameObject root = placed != null ? placed.gameObject : candidate;
+        if (boxSelectionCandidateSet.Add(root))
+            boxSelectionCandidates.Add(root);
+    }
+
+    static bool GetProjectedSelectionBounds(GameObject target, Camera camera, out Rect screenRect)
+    {
+        screenRect = default;
+        if (target == null || camera == null) return false;
+
+        Renderer[] renderers = target.GetComponentsInChildren<Renderer>(true);
+        bool hasBounds = false;
+        Bounds worldBounds = default;
+        foreach (Renderer renderer in renderers)
+        {
+            if (renderer == null || !renderer.enabled) continue;
+            if (!hasBounds)
+            {
+                worldBounds = renderer.bounds;
+                hasBounds = true;
+            }
+            else
+                worldBounds.Encapsulate(renderer.bounds);
+        }
+
+        if (!hasBounds)
+        {
+            Collider[] colliders = target.GetComponentsInChildren<Collider>(true);
+            foreach (Collider collider in colliders)
+            {
+                if (collider == null || !collider.enabled) continue;
+                if (!hasBounds)
+                {
+                    worldBounds = collider.bounds;
+                    hasBounds = true;
+                }
+                else
+                    worldBounds.Encapsulate(collider.bounds);
+            }
+        }
+
+        if (!hasBounds)
+        {
+            Vector3 point = camera.WorldToScreenPoint(target.transform.position);
+            if (point.z <= 0f) return false;
+            screenRect = new Rect(point.x - 8f, point.y - 8f, 16f, 16f);
+            return true;
+        }
+
+        Vector3 center = worldBounds.center;
+        Vector3 extents = worldBounds.extents;
+        float minX = float.PositiveInfinity;
+        float minY = float.PositiveInfinity;
+        float maxX = float.NegativeInfinity;
+        float maxY = float.NegativeInfinity;
+        for (int x = -1; x <= 1; x += 2)
+            for (int y = -1; y <= 1; y += 2)
+                for (int z = -1; z <= 1; z += 2)
+                {
+                    Vector3 projected = camera.WorldToScreenPoint(center + Vector3.Scale(
+                        extents, new Vector3(x, y, z)));
+                    if (projected.z <= 0f) continue;
+                    minX = Mathf.Min(minX, projected.x);
+                    minY = Mathf.Min(minY, projected.y);
+                    maxX = Mathf.Max(maxX, projected.x);
+                    maxY = Mathf.Max(maxY, projected.y);
+                }
+
+        if (float.IsInfinity(minX) || float.IsInfinity(minY)) return false;
+        screenRect = Rect.MinMaxRect(minX, minY, maxX, maxY);
+        return true;
+    }
+
+    void CancelBoxSelection()
+    {
+        boxSelectionPending = false;
+        boxSelectionActive = false;
+        if (boxSelectionCanvas != null)
+            boxSelectionCanvas.gameObject.SetActive(false);
+    }
+
+    static bool IsAdditiveSelectionModifierDown() => Input.GetKey(KeyCode.LeftShift)
+        || Input.GetKey(KeyCode.RightShift) || Input.GetKey(KeyCode.LeftControl)
+        || Input.GetKey(KeyCode.RightControl);
 
     void TrySelectStation()
     {
@@ -1843,29 +2124,83 @@ public class BuildPlacer : MonoBehaviour
         }
 
         int removed = 0;
+        int totalRefund = 0;
         bool counterHasMountedStations = false;
         for (int i = selectedObjects.Count - 1; i >= 0; i--)
         {
             GameObject root = selectedObjects[i];
             if (root == null) { selectedObjects.RemoveAt(i); continue; }
             if (tutorialRemoval && !OnboardingTutorial.CanRemoveTutorialPurchasedPantry(root)) continue;
-            if (!undo.TryStorePlacedStation(root, OnboardingTutorial.GetPracticePantryRefund(root)))
+            if (!undo.TryDeletePlacedStation(root, out int refund))
             {
                 counterHasMountedStations |= PurchaseUndoManager.HasMountedStations(root);
                 continue;
             }
+            totalRefund += refund;
             OnboardingTutorial.NotifyTutorialPantryRemoved(root);
             root.GetComponent<StationSelectionHighlight>()?.SetSelected(false);
             selectedObjects.RemoveAt(i);
             removed++;
         }
 
-        if (counterHasMountedStations)
-            ShowStationActionMessage("Store mounted stations before storing their counter");
+        if (removed == 0 && counterHasMountedStations)
+            ShowStationActionMessage("Delete mounted stations before deleting their counter");
         else if (removed == 0)
             ShowStationActionMessage("Unable to remove this station");
         if (removed > 0)
+        {
             Sfx.Play(SfxId.BuildPlace);
+            string result = "Deleted " + removed + (removed == 1 ? " station" : " stations")
+                + ". 50% base-price refund: $" + totalRefund + ".";
+            if (counterHasMountedStations)
+                result += " Delete mounted stations before deleting their counter.";
+            ShowStationActionMessage(result);
+        }
+        actionBar?.Refresh();
+    }
+
+    public void StoreSelectedStations()
+    {
+        if (OnboardingTutorial.BlocksProgression || IsStationEditingLocked
+            || IsDragging || IsPlacing || selectedObjects.Count == 0 || HasFixedDoorSelected)
+            return;
+
+        PurchaseUndoManager undo = PurchaseUndoManager.Ensure();
+        if (undo == null)
+        {
+            ShowStationActionMessage("Unable to store this station");
+            return;
+        }
+
+        int stored = 0;
+        bool counterHasMountedStations = false;
+        for (int i = selectedObjects.Count - 1; i >= 0; i--)
+        {
+            GameObject root = selectedObjects[i];
+            if (root == null) { selectedObjects.RemoveAt(i); continue; }
+            if (!undo.TryStorePlacedStation(root))
+            {
+                counterHasMountedStations |= PurchaseUndoManager.HasMountedStations(root);
+                continue;
+            }
+            root.GetComponent<StationSelectionHighlight>()?.SetSelected(false);
+            selectedObjects.RemoveAt(i);
+            stored++;
+        }
+
+        if (stored == 0 && counterHasMountedStations)
+            ShowStationActionMessage("Store mounted stations before storing their counter");
+        else if (stored == 0)
+            ShowStationActionMessage("Unable to store this station");
+        else
+        {
+            Sfx.Play(SfxId.BuildPlace);
+            string result = "Stored " + stored + (stored == 1 ? " station" : " stations")
+                + ". Available to place again without repurchasing.";
+            if (counterHasMountedStations)
+                result += " Store mounted stations before storing their counter.";
+            ShowStationActionMessage(result);
+        }
         actionBar?.Refresh();
     }
 
@@ -2238,7 +2573,7 @@ public class BuildPlacer : MonoBehaviour
 
         ConnectRecommendedStationFlow(placed);
 
-        CancelPlacementIfOutOfStock();
+        FinishPlacementIfNeeded();
     }
 
     void TryPlaceCustomerDoor(Vector3 position, Quaternion rotation, CustomerWallDoor.WallSide side)
@@ -2280,7 +2615,7 @@ public class BuildPlacer : MonoBehaviour
 
         PurchaseUndoManager undo = PurchaseUndoManager.Ensure();
         if (undo != null) undo.NotifyStationPlaced(placingItem, placed);
-        CancelPlacementIfOutOfStock();
+        FinishPlacementIfNeeded();
     }
 
     void TryPlaceDraggedDoor(Vector3 position, Quaternion rotation, CustomerWallDoor.WallSide side)
@@ -2754,12 +3089,13 @@ public class BuildPlacer : MonoBehaviour
         var undo = PurchaseUndoManager.Ensure();
         if (undo != null) undo.NotifyStationPlaced(placingItem, placed);
         ConnectRecommendedStationFlow(placed);
-        CancelPlacementIfOutOfStock();
+        FinishPlacementIfNeeded();
     }
 
-    void CancelPlacementIfOutOfStock()
+    void FinishPlacementIfNeeded()
     {
-        if (placingItem != null && (inventory == null || inventory.GetCount(placingItem) <= 0))
+        if (placingItem != null && (cancelAfterSingleRecommendedPlacement
+            || inventory == null || inventory.GetCount(placingItem) <= 0))
             CancelPlacement();
     }
 
@@ -2817,6 +3153,7 @@ public class BuildPlacer : MonoBehaviour
 
         PurchaseUndoManager.Instance?.ClearHistory();
         grid.ResyncOccupancyFromScene();
+        inventory.RefreshPlacedStationCounts();
         FindFirstObjectByType<InventoryUI>(FindObjectsInactive.Include)?.RefreshAll();
         FindFirstObjectByType<WorkersUI>(FindObjectsInactive.Include)?.Refresh();
         return placedCount;
@@ -2874,6 +3211,7 @@ public class BuildPlacer : MonoBehaviour
             }
         }
         grid.ResyncOccupancyFromScene();
+        inventory.RefreshPlacedStationCounts();
         return ready;
     }
 
@@ -3379,6 +3717,7 @@ public sealed class BuildStationActionBar : MonoBehaviour
     TextMeshProUGUI messageLabel;
     GameObject instructionPanel;
     Button moveButton;
+    Button storeButton;
     Button deleteButton;
     float messageUntil;
     bool placementInstructionActive;
@@ -3387,6 +3726,7 @@ public sealed class BuildStationActionBar : MonoBehaviour
     int displayedSelectionCount = -1;
     bool displayedDragging;
     bool displayedFixedDoorSelected;
+    int lastActionButtonCount = -1;
     readonly Vector3[] positionCorners = new Vector3[4];
 
     public bool IsPointerOver
@@ -3403,6 +3743,7 @@ public sealed class BuildStationActionBar : MonoBehaviour
     public RectTransform PlacementInstructionTarget => placementInstructionActive && instructionPanel != null
         ? instructionPanel.transform as RectTransform : null;
     public Button MoveButton => moveButton;
+    public Button StoreButton => storeButton;
     public Button DeleteButton => deleteButton;
 
     public static BuildStationActionBar EnsureFor(BuildPlacer owner)
@@ -3584,6 +3925,11 @@ public sealed class BuildStationActionBar : MonoBehaviour
         deleteButton = transform.Find("Delete")?.GetComponent<Button>();
         if (deleteButton == null)
             deleteButton = CreateButton("Delete", "Delete", 150f, () => placer?.RemoveSelectedStations());
+        storeButton = transform.Find("Store")?.GetComponent<Button>();
+        if (storeButton == null)
+            storeButton = CreateButton("Store", "Store", 100f, () => placer?.StoreSelectedStations());
+        if (storeButton != null && deleteButton != null)
+            storeButton.transform.SetSiblingIndex(deleteButton.transform.GetSiblingIndex());
 
         GameUITheme.ApplyTo(transform);
         if (moveButton != null)
@@ -3597,6 +3943,12 @@ public sealed class BuildStationActionBar : MonoBehaviour
             Image deleteImage = deleteButton.GetComponent<Image>();
             if (deleteImage != null) deleteImage.color = GameUITheme.Danger;
             deleteButton.GetComponent<GameUIThemeHoverFeedback>()?.SetBaseColor(GameUITheme.Danger);
+        }
+        if (storeButton != null)
+        {
+            Image storeImage = storeButton.GetComponent<Image>();
+            if (storeImage != null) storeImage.color = GameUITheme.Surface;
+            storeButton.GetComponent<GameUIThemeHoverFeedback>()?.SetBaseColor(GameUITheme.Surface);
         }
         FitToCanvasWidth();
         PositionBelowTimeControls();
@@ -3669,15 +4021,21 @@ public sealed class BuildStationActionBar : MonoBehaviour
         if (canvasRect == null) return;
 
         float canvasWidth = canvasRect.rect.width;
-        if (canvasWidth <= 0.01f || Mathf.Abs(canvasWidth - lastCanvasWidth) < 0.5f) return;
+        if (storeButton != null)
+            storeButton.gameObject.SetActive(OnboardingTutorial.IsComplete);
+        int buttonCount = storeButton != null && storeButton.gameObject.activeSelf ? 3 : 2;
+        if (canvasWidth <= 0.01f || (Mathf.Abs(canvasWidth - lastCanvasWidth) < 0.5f
+            && buttonCount == lastActionButtonCount)) return;
         lastCanvasWidth = canvasWidth;
+        lastActionButtonCount = buttonCount;
 
         float width = Mathf.Min(340f, Mathf.Max(280f, canvasWidth - 16f));
         RectTransform barRect = (RectTransform)transform;
         barRect.sizeDelta = new Vector2(width, 54f);
 
-        float buttonWidth = Mathf.Max(110f, (width - 40f) * 0.5f);
+        float buttonWidth = Mathf.Max(76f, (width - 24f - 8f * (buttonCount - 1)) / buttonCount);
         SetButtonWidth(moveButton, buttonWidth);
+        SetButtonWidth(storeButton, buttonWidth);
         SetButtonWidth(deleteButton, buttonWidth);
 
         if (instructionPanel == null) return;
@@ -3766,7 +4124,7 @@ public sealed class BuildStationActionBar : MonoBehaviour
             displayedDragging = placer.IsDragging;
             displayedFixedDoorSelected = fixedDoorSelected;
             selectionLabel.text = count == 0
-                ? "Select a station"
+                ? "Click a station or drag an empty tile"
                 : fixedDoorSelected && count == 1 ? "Entrance door is fixed"
                 : fixedDoorSelected ? count + " selected  |  Entrance door is fixed"
                 : placer.IsDragging ? "Click a tile to place"
@@ -3780,6 +4138,12 @@ public sealed class BuildStationActionBar : MonoBehaviour
             || !GameTimeManager.Instance.IsShiftInProgress || ShiftPlanningUI.IsPlanning;
         if (moveButton != null) moveButton.interactable = planPhase && count > 0
             && !fixedDoorSelected && !placer.IsDragging && !placer.IsPlacing;
+        if (storeButton != null)
+        {
+            storeButton.gameObject.SetActive(OnboardingTutorial.IsComplete);
+            storeButton.interactable = OnboardingTutorial.IsComplete && planPhase && count > 0
+                && !fixedDoorSelected && !placer.IsDragging && !placer.IsPlacing;
+        }
         bool tutorialDeleteAllowed = OnboardingTutorial.BlocksProgression && count == 1
             && placer.SelectedObjects.Count == 1
             && OnboardingTutorial.CanRemoveTutorialPurchasedPantry(placer.SelectedObjects[0]);

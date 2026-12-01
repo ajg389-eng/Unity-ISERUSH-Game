@@ -48,7 +48,43 @@ MonoBehaviour:
     - "The number of workstations"
     correctAnswerIndex: 0
     explanation: "Service Rate tells you how many customers were served relative to those who arrived."
-  shiftLessons: []
+  - questionId: actual_measure
+    prompt: "What does Produced / Min report in Live Analytics?"
+    answers:
+    - "Items successfully delivered to Pickup in the recent minute"
+    - "The forecasted customer demand for the whole day"
+    - "The number of ingredients currently in storage"
+    correctAnswerIndex: 0
+    explanation: "Produced / Min is an actual output measure taken from deliveries to Pickup."
+  - questionId: service_measure
+    prompt: "What does Service Rate help you evaluate?"
+    answers:
+    - "The share of arriving customers who were served"
+    - "The number of stations in a production flow"
+    - "The amount of supply capacity left"
+    correctAnswerIndex: 0
+    explanation: "Service Rate connects system performance to the customers who actually received orders."
+  - questionId: improvement_evidence
+    prompt: "After changing a layout, which comparison gives useful evidence?"
+    answers:
+    - "Compare the same item's delivered output under similar demand"
+    - "Compare different items from shifts with very different demand"
+    - "Compare the number of stations before and after only"
+    correctAnswerIndex: 0
+    explanation: "A like-for-like comparison helps show whether the change affected performance."
+  shiftLessons:
+  - lessonId: actual_measure
+    title: Measure Actual Output
+    explanation: "Produced / Min counts items delivered to Pickup recently. It is evidence of actual system output, not just a forecast."
+    target: 0
+  - lessonId: service_measure
+    title: Measure Service
+    explanation: "Service Rate shows the share of arriving customers who were served. Output matters when it reaches customers."
+    target: 0
+  - lessonId: improvement_evidence
+    title: Use Evidence
+    explanation: "Compare the same item's delivered output under similar demand before deciding whether a change helped."
+    target: 0
   missionDatabase: {fileID: 0}
   quiz: {fileID: 0}
   unlocks: []

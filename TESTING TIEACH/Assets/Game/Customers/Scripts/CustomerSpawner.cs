@@ -350,6 +350,15 @@ public class CustomerSpawner : MonoBehaviour
             return;
         }
 
+        // Stop new arrivals at the service-window cutoff. Customers already in
+        // the restaurant remain active while the clock runs through the close grace period.
+        if (clock != null && clock.CurrentMinutes >= clock.CustomerArrivalCutoffMinutes)
+        {
+            if (arrivalScheduled || activeDemandBatch != null || pendingScheduledRequestCount > 0)
+                ResetArrivalScheduleForSaveRestore();
+            return;
+        }
+
         if (OnboardingTutorial.BlocksAutoCustomers)
         {
             arrivalScheduled = false;
@@ -431,6 +440,13 @@ public class CustomerSpawner : MonoBehaviour
     bool TrySpawn(bool force = false, bool tutorialPractice = false, CustomerOrder practiceOrder = null)
     {
         LastSpawnError = null;
+        GameTimeManager clock = GameTimeManager.Instance;
+        if (!tutorialPractice && clock != null
+            && clock.CurrentMinutes >= clock.CustomerArrivalCutoffMinutes)
+        {
+            LastSpawnError = "Customer arrivals are closed for today.";
+            return false;
+        }
         if (OnboardingTutorial.BlocksAutoCustomers && !tutorialPractice)
         {
             LastSpawnError = "Customers arrive during the tutorial customer step.";

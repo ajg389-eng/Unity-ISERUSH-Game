@@ -9,8 +9,9 @@ public class InventoryManager : MonoBehaviour
     public List<ItemDefinition> allItems = new List<ItemDefinition>();
 
     private Dictionary<ItemDefinition, int> counts = new Dictionary<ItemDefinition, int>();
-    /// <summary>Total units ever acquired (starting stock + purchases).</summary>
+    /// <summary>Current available stock for ingredients and stored stations.</summary>
     private Dictionary<ItemDefinition, int> acquired = new Dictionary<ItemDefinition, int>();
+    readonly Dictionary<ItemDefinition, bool> stationDefinitionCache = new Dictionary<ItemDefinition, bool>();
 
     public MoneyManager money;
     public ItemDefinition SelectedItem { get; private set; }
@@ -24,9 +25,9 @@ public class InventoryManager : MonoBehaviour
         foreach (var item in allItems)
         {
             if (item == null) continue;
-            int start = Mathf.Max(0, item.startingQuantity);
+            int start = IsStationItem(item) ? 0 : Mathf.Max(0, item.startingQuantity);
             counts[item] = start;
-            acquired[item] = start;
+            acquired[item] = IsStationItem(item) ? 0 : start;
         }
     }
 
@@ -36,7 +37,7 @@ public class InventoryManager : MonoBehaviour
         return counts.TryGetValue(item, out int c) ? c : 0;
     }
 
-    /// <summary>How many of this item have been acquired in total (stock + placed purchases).</summary>
+    /// <summary>How many copies are owned, including both placed and stored stations.</summary>
     public int GetAcquiredCount(ItemDefinition item)
     {
         if (item == null) return 0;
@@ -147,7 +148,7 @@ public class InventoryManager : MonoBehaviour
         return item.stationMark >= 2 && !MilestoneFeatures.Mk2StationsUnlocked;
     }
 
-    /// <summary>Called when undoing a placement so the next price uses the restored station count.</summary>
+    /// <summary>Called when deleting or undoing a purchase so pricing uses the remaining owned count.</summary>
     public void NotifyPurchaseUndone(ItemDefinition item)
     {
         if (item == null) return;
@@ -195,23 +196,60 @@ public class InventoryManager : MonoBehaviour
         acquired[item] = Mathf.Max(counts[item], totalAcquired);
     }
 
+    public void RefreshPlacedStationCounts()
+    {
+        foreach (ItemDefinition item in allItems)
+            if (IsStationItem(item)) acquired[item] = GetCount(item);
+
+        PlacedBuildItem[] placedItems = FindObjectsByType<PlacedBuildItem>(
+            FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+        foreach (PlacedBuildItem placed in placedItems)
+        {
+            ItemDefinition item = placed != null ? placed.itemDefinition : null;
+            if (!IsStationItem(item)) continue;
+            acquired[item] = GetAcquiredCount(item) + 1;
+        }
+    }
+
     public void ResetToStartingInventory()
     {
         SelectedItem = null;
         foreach (ItemDefinition item in allItems)
         {
             if (item == null) continue;
-            int start = Mathf.Max(0, item.startingQuantity);
+            int start = IsStationItem(item) ? 0 : Mathf.Max(0, item.startingQuantity);
             counts[item] = start;
-            acquired[item] = start;
+            acquired[item] = IsStationItem(item) ? 0 : start;
         }
     }
 
-    /// <summary>Returns one owned item to stock without changing money or purchase counts.</summary>
+    /// <summary>Returns one owned item, including a station, to available stock.</summary>
     public void AddOne(ItemDefinition item)
     {
         if (item == null) return;
         if (!counts.ContainsKey(item)) counts[item] = 0;
         counts[item] += 1;
     }
+
+    bool IsStationItem(ItemDefinition item)
+    {
+        if (item == null) return false;
+        if (stationDefinitionCache.TryGetValue(item, out bool isStation)) return isStation;
+        isStation = item.buildFunction == ItemDefinition.BuildFunction.Register || item.IsTieredStation;
+        GameObject prefab = item.prefab;
+        if (!isStation && prefab != null)
+            isStation = prefab.GetComponentInChildren<Register>(true) != null
+                || prefab.GetComponentInChildren<FreezerStation>(true) != null
+                || prefab.GetComponentInChildren<GrillStation>(true) != null
+                || prefab.GetComponentInChildren<FryerStation>(true) != null
+                || prefab.GetComponentInChildren<DrinkStation>(true) != null
+                || prefab.GetComponentInChildren<AssemblyStation>(true) != null
+                || prefab.GetComponentInChildren<CuttingStation>(true) != null
+                || prefab.GetComponentInChildren<HeatLampStation>(true) != null
+                || prefab.GetComponentInChildren<PantryStation>(true) != null;
+        stationDefinitionCache[item] = isStation;
+        return isStation;
+    }
+
+    public bool IsStationItemDefinition(ItemDefinition item) => IsStationItem(item);
 }

@@ -570,34 +570,6 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
         return foundOwner;
     }
 
-    bool IsPreviewInIncompleteFlow(GameObject station, ItemDefinition item, bool isInput)
-    {
-        ProductionManager production = ProductionManager.Instance;
-        if (production?.productionFlows == null || station == null || item == null) return false;
-
-        if (isInput && station.GetComponent<HeatLampStation>() != null)
-        {
-            foreach (ProductionFlowPlan flow in production.productionFlows)
-            {
-                if (flow == null) continue;
-                flow.EnsureLegacyConnections();
-                if (flow.connections == null) continue;
-                foreach (ProductionFlowConnection edge in flow.connections)
-                    if (edge != null && edge.to == station && edge.from != null
-                        && GetSelectedStationItem(edge.from) == item
-                        && !completedPreviewFlows.Contains(flow))
-                        return true;
-            }
-            return false;
-        }
-
-        foreach (ProductionFlowPlan flow in production.productionFlows)
-            if (flow != null && flow.stations != null && flow.stations.Contains(station)
-                && !completedPreviewFlows.Contains(flow))
-                return true;
-        return false;
-    }
-
     void DrawAllFlows(bool includeBusinessFocus)
     {
         ProductionManager production = ProductionManager.Instance;
@@ -1480,8 +1452,11 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
         previewBadge.item = item;
         previewBadge.isInput = isInput;
         badge.transform.SetParent(visualsRoot, false);
-        badge.GetComponent<CanvasGroup>().alpha = connected
-            && IsPreviewInIncompleteFlow(station, item, isInput) ? 0.25f : 1f;
+        GetPreviewRateValues(station, item, isInput,
+            out float requiredRate, out float predictedRate);
+        bool hasMetRequiredRate = requiredRate > 0.01f
+            && predictedRate + 0.01f >= requiredRate;
+        badge.GetComponent<CanvasGroup>().alpha = connected && hasMetRequiredRate ? 0.25f : 1f;
         Canvas canvas = badge.GetComponent<Canvas>();
         canvas.renderMode = RenderMode.WorldSpace;
         canvas.worldCamera = Camera.main;
@@ -1551,8 +1526,6 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
         image.color = Color.white;
         image.raycastTarget = false;
 
-        GetPreviewRateValues(station, item, isInput,
-            out float requiredRate, out float predictedRate);
         var rateObject = new GameObject("RateValue", typeof(RectTransform),
             typeof(UnityEngine.UI.Image));
         rateObject.transform.SetParent(badge.transform, false);
@@ -1632,6 +1605,8 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
             if (station.GetComponent<HeatLampStation>() != null)
             {
                 ProductionManager pickupProduction = ProductionManager.Instance;
+                // Pickup stations are demand sinks, so their required rate is
+                // customer demand rather than a machine output capacity.
                 requiredRate = pickupProduction != null && pickupProduction.orderConfig != null
                     ? pickupProduction.orderConfig.GetCustomerDemandPerMinute(item) : 0f;
                 predictedRate = pickupProduction != null
@@ -1663,14 +1638,13 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
 
         ProductionManager manager = ProductionManager.Instance;
         if (manager == null) return;
-        requiredRate = GetRequiredOutputRate(station, item, manager);
-
         StationNode outputNode = station.GetComponent<StationNode>();
         if (outputNode == null) outputNode = StationNode.EnsureOn(station);
         if (outputNode != null)
         {
             outputNode.EnsureIoDefaults();
             float configuredOutput = Mathf.Max(0f, outputNode.outputAmountPerMinute);
+            requiredRate = Mathf.Max(0f, outputNode.BaseOutputAmountPerMinute);
             if (manager.productionFlows == null) return;
             foreach (ProductionFlowPlan flow in manager.productionFlows)
             {
@@ -1685,58 +1659,6 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
         predictedRate = Mathf.Min(requiredRate, Mathf.Max(0f, predictedRate));
     }
 
-    static float GetRequiredOutputRate(GameObject source, ItemDefinition item,
-        ProductionManager manager)
-    {
-        if (source == null || item == null || manager == null) return 0f;
-        float menuDemand = manager.orderConfig != null
-            ? manager.orderConfig.GetCustomerDemandPerMinute(item) : 0f;
-        if (menuDemand > 0.01f) return menuDemand;
-
-        float connectedNeed = 0f;
-        var countedConsumers = new HashSet<GameObject>();
-        if (manager.productionFlows != null)
-        {
-            foreach (ProductionFlowPlan flow in manager.productionFlows)
-            {
-                if (flow == null) continue;
-                flow.EnsureLegacyConnections();
-                if (flow.connections == null) continue;
-
-                var visited = new HashSet<GameObject> { source };
-                var pending = new Queue<GameObject>();
-                pending.Enqueue(source);
-                while (pending.Count > 0)
-                {
-                    GameObject current = pending.Dequeue();
-                    foreach (ProductionFlowConnection edge in flow.connections)
-                    {
-                        if (edge == null || edge.from != current || edge.to == null
-                            || edge.to.GetComponent<HeatLampStation>() != null)
-                            continue;
-                        if (countedConsumers.Add(edge.to))
-                            connectedNeed += GetPreviewInputRequirementRate(edge.to, item);
-                        if (visited.Add(edge.to)) pending.Enqueue(edge.to);
-                    }
-                }
-            }
-        }
-
-        if (connectedNeed > 0.01f) return connectedNeed;
-
-        // Still show recipe need when the source has not been linked yet. This
-        // makes the demand visible while players are planning the flow itself.
-        float configuredNeed = 0f;
-        StationNode[] stations = FindObjectsByType<StationNode>(
-            FindObjectsInactive.Exclude, FindObjectsSortMode.None);
-        foreach (StationNode station in stations)
-        {
-            if (station == null || station.gameObject == source) continue;
-            configuredNeed += GetPreviewInputRequirementRate(station.gameObject, item);
-        }
-        return configuredNeed;
-    }
-
     static float GetPreviewInputRequirementRate(GameObject station, ItemDefinition item)
     {
         if (station == null || item == null) return 0f;
@@ -1744,7 +1666,9 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
         if (node == null) node = StationNode.EnsureOn(station);
         if (node == null) return 0f;
         node.EnsureIoDefaults();
-        float outputRate = Mathf.Max(0f, node.outputAmountPerMinute);
+        // Input demand reflects the recipe's needs when this station runs at
+        // its maximum output, rather than the player's current rate setting.
+        float outputRate = Mathf.Max(0f, node.BaseOutputAmountPerMinute);
 
         AssemblyStation assembly = station.GetComponent<AssemblyStation>();
         if (assembly != null)
@@ -1866,6 +1790,7 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
                     && StationRequiresInput(station, item))
                     return true;
                 if (!input && edge.from == station
+                    && GetSelectedStationItem(station) == item
                     && (edge.to.GetComponent<HeatLampStation>() != null
                         || StationRequiresInput(edge.to, item)))
                     return true;

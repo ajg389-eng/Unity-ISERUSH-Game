@@ -389,7 +389,7 @@ public class KitchenSaveSnapshot
         if(version<1 || version>CurrentVersion || inv==null || pm==null) return false;
         GameTimeManager clock = GameTimeManager.Instance;
         float openingMinutes = (clock != null ? clock.dayStartHour : 10) * 60f;
-        float closingMinutes = (clock != null ? clock.dayEndHour : 22) * 60f;
+        float closingMinutes = clock != null ? clock.ShiftCloseMinutes : 22 * 60f + 30f;
         bool ended = version >= 58 ? shiftEnded : minutes >= closingMinutes;
         bool resumeShift = !ended && (version >= 58 ? shiftInProgress
             : minutes > openingMinutes + 0.01f && minutes < closingMinutes);
@@ -592,6 +592,7 @@ public class KitchenSaveSnapshot
                 stationObjectsByGuid.Add(guid, stationObject);
         }
         foreach(var entry in inventory) if(definitions.TryGetValue(entry.item,out var item)) inv.RestoreCounts(item,entry.count,entry.acquired);
+        inv.RefreshPlacedStationCounts();
         if(KitchenInventory.Instance!=null) {
             KitchenInventory.Instance.ClearAllStock();
             KitchenInventory.Instance.ClearAllSupplySettings();

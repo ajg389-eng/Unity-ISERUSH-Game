@@ -868,7 +868,9 @@ public class InventoryUI : MonoBehaviour
 
         nameText.text = item.itemName;
         int owned = inventory.GetAcquiredCount(item);
-        qtyText.text = owned.ToString();
+        qtyText.text = inventory.IsStationItemDefinition(item)
+            ? "STORED " + inventory.GetCount(item)
+            : owned.ToString();
         int price = inventory.GetPurchasePrice(item);
         bool atUniquePlacementLimit = inventory.IsAtUniquePlacementLimit(item);
         bool tutorialLocked = IsMilestoneStationLocked(item);

@@ -148,7 +148,43 @@ MonoBehaviour:
     - "Assume the forecast needs to be raised"
     correctAnswerIndex: 0
     explanation: "The live numbers show work piling up. Check the stations to see what is holding it back."
-  shiftLessons: []
+  - questionId: demand_rate
+    prompt: "What does Demand / Min represent?"
+    answers:
+    - "The forecast rate customers are expected to order an item"
+    - "The amount currently stored in the kitchen"
+    - "The maximum rate a station can process"
+    correctAnswerIndex: 0
+    explanation: "Demand is the expected customer need per minute."
+  - questionId: production_capacity
+    prompt: "What does production capacity describe?"
+    answers:
+    - "The rate the kitchen can sustain with its current stations and workers"
+    - "The number of customers currently in the restaurant"
+    - "The total amount of stock in storage"
+    correctAnswerIndex: 0
+    explanation: "Capacity depends on the resources and process available to produce the item."
+  - questionId: capacity_gap
+    prompt: "Demand is 12 items per minute and predicted capacity is 9. What is the capacity gap?"
+    answers:
+    - "A shortfall of 3 items per minute"
+    - "A surplus of 3 items per minute"
+    - "A shortfall of 21 items per minute"
+    correctAnswerIndex: 0
+    explanation: "Compare capacity with demand. The kitchen is three items per minute short."
+  shiftLessons:
+  - lessonId: demand_rate
+    title: Demand Rate
+    explanation: "Demand rate is how many items customers are expected to order each minute. Use it as the target your kitchen needs to cover."
+    target: 0
+  - lessonId: production_capacity
+    title: Production Capacity
+    explanation: "Capacity is the rate your current stations and workers can sustain. Compare it with demand to see whether the system can keep up."
+    target: 1
+  - lessonId: capacity_gap
+    title: Capacity Gap
+    explanation: "The gap between demand and predicted output shows a shortfall or surplus. Close a shortfall by finding what limits that item's flow."
+    target: 0
   missionDatabase: {fileID: 0}
   quiz: {fileID: 0}
   unlocks: []

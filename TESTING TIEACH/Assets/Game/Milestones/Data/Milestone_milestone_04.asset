@@ -146,7 +146,43 @@ MonoBehaviour:
     - "Whether the demand forecast should be ignored"
     correctAnswerIndex: 0
     explanation: "A station can make more without increasing finished deliveries if a later step cannot keep up."
-  shiftLessons: []
+  - questionId: baseline_measure
+    prompt: "Why record the current output before changing a production line?"
+    answers:
+    - "It gives you a baseline to compare with the result after the change"
+    - "It guarantees the next shift will have higher demand"
+    - "It removes the need to inspect the flow"
+    correctAnswerIndex: 0
+    explanation: "A baseline shows what the system did before the change, so you can judge its effect."
+  - questionId: focused_change
+    prompt: "Why test one focused change at a time?"
+    answers:
+    - "It makes the cause of a changed result easier to identify"
+    - "It ensures every station works at full capacity"
+    - "It removes variation from customer demand"
+    correctAnswerIndex: 0
+    explanation: "Changing one thing makes the before-and-after comparison easier to interpret."
+  - questionId: verify_system
+    prompt: "A station's output rises, but Pickup receives no more finished items. What should you do?"
+    answers:
+    - "Trace the rest of the flow to find where output is waiting"
+    - "Assume the change improved the whole system"
+    - "Raise that station's target again without checking downstream"
+    correctAnswerIndex: 0
+    explanation: "A local gain only helps customers if the rest of the process can move and finish the work."
+  shiftLessons:
+  - lessonId: baseline_measure
+    title: Baseline
+    explanation: "A baseline records current performance before a change. Compare the same item's delivered output before and after your test."
+    target: 0
+  - lessonId: focused_change
+    title: Focused Change
+    explanation: "Change one part of the process at a time. That makes it easier to tell what caused a result to improve or worsen."
+    target: 1
+  - lessonId: verify_system
+    title: Verify the System
+    explanation: "Check finished output at Pickup after a change. A faster station does not help if another step blocks the flow."
+    target: 0
   missionDatabase: {fileID: 0}
   quiz: {fileID: 0}
   unlocks: []

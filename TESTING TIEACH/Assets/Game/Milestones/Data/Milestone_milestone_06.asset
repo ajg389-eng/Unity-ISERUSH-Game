@@ -50,7 +50,43 @@ MonoBehaviour:
     - "Music"
     correctAnswerIndex: 0
     explanation: "Objectives lists the targets you need to meet to advance."
-  shiftLessons: []
+  - questionId: system_output
+    prompt: "What is the best measure of a whole production system's output here?"
+    answers:
+    - "Finished items delivered to Pickup per minute"
+    - "The fastest station's individual rate"
+    - "The total number of workers hired"
+    correctAnswerIndex: 0
+    explanation: "Whole-system output is finished work that reaches Pickup, not the rate of one station."
+  - questionId: bottleneck_moves
+    prompt: "You improve the Grill, then work starts piling up before Assembly. What likely happened?"
+    answers:
+    - "The limiting step moved to Assembly"
+    - "The Grill became the only station that matters"
+    - "Customer demand has stopped affecting the system"
+    correctAnswerIndex: 0
+    explanation: "When one constraint is improved, another part of the process can become the new bottleneck."
+  - questionId: balance_system
+    prompt: "One item flow meets demand, but another falls short after workers are reassigned. What should you evaluate?"
+    answers:
+    - "The effect of the worker change across all connected flows"
+    - "Only the flow that gained a worker"
+    - "Only the fastest station in the restaurant"
+    correctAnswerIndex: 0
+    explanation: "Shared resources affect connected flows, so assess the whole system after reallocating them."
+  shiftLessons:
+  - lessonId: system_output
+    title: Whole-System Output
+    explanation: "Judge the system by finished items delivered to Pickup. A fast station alone does not guarantee more completed orders."
+    target: 0
+  - lessonId: bottleneck_moves
+    title: Constraints Can Move
+    explanation: "Improving one constraint can expose another. Follow work through the full process and look for where it begins to wait next."
+    target: 1
+  - lessonId: balance_system
+    title: Balance Connected Flows
+    explanation: "Workers and supply can affect multiple products. Check every connected flow after changing a shared resource."
+    target: 0
   missionDatabase: {fileID: 0}
   quiz: {fileID: 0}
   unlocks: []
