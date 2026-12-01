@@ -64,7 +64,7 @@ public static class MilestoneDatabaseSetup
             DefinitionsFolder + "/Milestone_Tutorial.asset",
             "tutorial",
             "Restaurant Basics",
-            "Learn the controls and complete your first service loop.",
+            "Learn the controls, connect your first stations, and follow a hamburger order from the register to pickup.",
             topics: "Onboarding",
             isTutorial: true,
             missionDatabase: tutorialMissions,
@@ -247,7 +247,7 @@ public static class MilestoneDatabaseSetup
             {
                 id = "milestone_01",
                 name = "Process Flow",
-                description = "Connect stations and observe how work moves from ingredients to finished items.",
+                description = "Connect stations and follow food from ingredients to pickup. Look for where work piles up to spot a bottleneck.",
                 topics = "Process, flow, bottleneck",
                 missions = new[]
                 {
@@ -287,7 +287,7 @@ public static class MilestoneDatabaseSetup
             {
                 id = "milestone_02",
                 name = "Demand and Capacity",
-                description = "Compare how quickly customers order with how quickly the process can produce items.",
+                description = "Compare orders and finished items per minute. Find where workers or stations limit how much the kitchen can serve.",
                 topics = "Demand, capacity, throughput",
                 missions = new[]
                 {
@@ -336,7 +336,7 @@ public static class MilestoneDatabaseSetup
             {
                 id = "milestone_03",
                 name = "Supply Planning",
-                description = "Estimate ingredient use and set supply rates to support production.",
+                description = "Estimate how fast recipes use ingredients. Set delivery rates to keep stations stocked without overordering.",
                 topics = "Stock, supply, demand",
                 missions = new[]
                 {
@@ -375,7 +375,7 @@ public static class MilestoneDatabaseSetup
             {
                 id = "milestone_04",
                 name = "Process Optimization",
-                description = "Improve one product line and check how the change affects output across the kitchen.",
+                description = "Put it all together. Balance workflows, staffing, and supply to meet demand, then use shift results to improve every line.",
                 topics = "Shared resources, throughput trade-offs, customer service",
                 missions = new[]
                 {

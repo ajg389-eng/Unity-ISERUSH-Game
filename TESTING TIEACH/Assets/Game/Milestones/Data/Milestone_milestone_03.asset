@@ -14,7 +14,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::MilestoneDefinition
   milestoneId: milestone_03
   displayName: Supply Planning
-  description: Estimate ingredient use and set supply rates to support production.
+  description: Estimate how fast recipes use ingredients. Set delivery rates to keep stations stocked without overordering.
   completionDialogue:
   - You planned ingredient supply around what production needs.
   - Keep stock available for the process without ordering far beyond expected use.

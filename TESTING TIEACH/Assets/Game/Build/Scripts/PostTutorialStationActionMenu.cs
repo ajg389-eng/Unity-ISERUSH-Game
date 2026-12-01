@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// Independent post-tutorial Move/Delete menu. It shares BuildPlacer's selection
+/// Independent post-tutorial Move/Store menu. It shares BuildPlacer's selection
 /// and action methods, but owns a separate screen-space canvas from the tutorial bar.
 /// </summary>
 public sealed class PostTutorialStationActionMenu : MonoBehaviour
@@ -20,6 +20,7 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
     CanvasGroup canvasGroup;
     TextMeshProUGUI selectionLabel;
     TextMeshProUGUI messageLabel;
+    TextMeshProUGUI removalLabel;
     GameObject instructionPanel;
     Button moveButton;
     Button deleteButton;
@@ -186,7 +187,8 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
             moveButton = CreateButton("Move", "Move", () => placer?.BeginMoveSelected());
         deleteButton = transform.Find("Delete")?.GetComponent<Button>();
         if (deleteButton == null)
-            deleteButton = CreateButton("Delete", "Delete", () => placer?.DeleteSelectedStationsAndRefund());
+            deleteButton = CreateButton("Delete", "Store", () => placer?.RemoveSelectedStations());
+        removalLabel = deleteButton.GetComponentInChildren<TextMeshProUGUI>(true);
 
         GameUITheme.ApplyTo(transform);
         Image moveImage = moveButton != null ? moveButton.GetComponent<Image>() : null;
@@ -406,6 +408,11 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
             && !fixedDoorSelected && !placer.IsDragging && !placer.IsPlacing;
         if (moveButton != null) moveButton.interactable = canEdit;
         if (deleteButton != null) deleteButton.interactable = canEdit;
+        if (removalLabel != null)
+        {
+            string label = OnboardingTutorial.IsBuildTutorialActive ? "Delete" : "Store";
+            if (removalLabel.text != label) removalLabel.text = label;
+        }
         bool hasActionContent = count > 0 || placementInstructionActive
             || (messageLabel != null && messageLabel.gameObject.activeSelf);
         SetVisible(IsPostTutorialBuildMode && hasActionContent);

@@ -14,7 +14,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::MilestoneDefinition
   milestoneId: milestone_01
   displayName: Process Flow
-  description: Connect stations and observe how work moves from ingredients to finished items.
+  description: Connect stations and follow food from ingredients to pickup. Look for where work piles up to spot a bottleneck.
   completionDialogue:
   - You mapped how work moves through the kitchen and found where it waits. That
     is process analysis.

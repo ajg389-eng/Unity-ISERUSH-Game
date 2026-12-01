@@ -165,7 +165,6 @@ public class InventoryManager : MonoBehaviour
         return true;
     }
 
-    /// <summary>Add one item back to inventory (e.g. when removing a placed object). Does not spend money.</summary>
     public void DebugClearEquipmentInventory()
     {
         foreach (var item in allItems)
@@ -208,6 +207,7 @@ public class InventoryManager : MonoBehaviour
         }
     }
 
+    /// <summary>Returns one owned item to stock without changing money or purchase counts.</summary>
     public void AddOne(ItemDefinition item)
     {
         if (item == null) return;

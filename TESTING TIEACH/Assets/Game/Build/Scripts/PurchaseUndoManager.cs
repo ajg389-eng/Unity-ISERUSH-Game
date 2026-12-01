@@ -180,26 +180,39 @@ public class PurchaseUndoManager : MonoBehaviour
         }
     }
 
-    public bool DeletePlacedStationAndRefund(GameObject placed, int? practiceRefund = null)
+    public bool TryStorePlacedStation(GameObject placed, int? practiceRefund = null)
     {
-        if (placed == null) return false;
-        for (int i = stack.Count - 1; i >= 0; i--)
-        {
-            Entry entry = stack[i];
-            if (entry.kind != Kind.Station || entry.station.placed != placed) continue;
-            if (!UndoStation(entry.station)) return false;
-            stack.RemoveAt(i);
-            RefreshRelatedUi();
-            return true;
-        }
-        ItemDefinition practiceItem = placed.GetComponent<PlacedBuildItem>()?.itemDefinition;
-        if (practiceRefund.HasValue && practiceItem != null
-            && UndoStation(new StationRecord { item = practiceItem, placed = placed, paid = practiceRefund.Value }))
-            return true;
+        if (placed == null || !placed.activeInHierarchy) return false;
+        ItemDefinition item = placed.GetComponent<PlacedBuildItem>()?.itemDefinition
+            ?? placed.GetComponent<CounterMountedItem>()?.itemDefinition
+            ?? placed.GetComponent<GroundPickupStationPlacement>()?.GetItemDefinition();
+        var inventory = FindFirstObjectByType<InventoryManager>();
+        if (item == null || inventory == null || !inventory.allItems.Contains(item))
+            return false;
 
-        // Deletion is a build action. Purchase history only determines whether
-        // the player receives a refund, because older saves may not have it.
-        return RemovePlacedStation(placed);
+        int recordIndex = stack.FindLastIndex(entry => entry.kind == Kind.Station
+            && entry.station.placed == placed);
+        if (practiceRefund.HasValue)
+        {
+            StationRecord record = recordIndex >= 0 ? stack[recordIndex].station
+                : new StationRecord { item = item, placed = placed, paid = practiceRefund.Value };
+            if (!UndoStation(record)) return false;
+            if (recordIndex >= 0) stack.RemoveAt(recordIndex);
+        }
+        else
+        {
+            if (!RemovePlacedStation(placed)) return false;
+            inventory.AddOne(item);
+            if (recordIndex >= 0)
+            {
+                Entry entry = stack[recordIndex];
+                entry.station.placed = null;
+                stack[recordIndex] = entry;
+            }
+        }
+
+        RefreshRelatedUi();
+        return true;
     }
 
     public void RecordFloorExpand(int addWidth, int addHeight, int paid)
@@ -448,12 +461,20 @@ public class PurchaseUndoManager : MonoBehaviour
 
     static bool RemovePlacedStation(GameObject go)
     {
+        if (HasMountedStations(go)) return false;
+
         var grid = GridManager.Instance != null ? GridManager.Instance : FindFirstObjectByType<GridManager>();
         var placer = FindFirstObjectByType<BuildPlacer>();
         if (placer != null && placer.IsDragging)
             placer.CancelDrag();
 
-        if (grid != null && go.GetComponent<CustomerWallDoor>() == null)
+        var mounted = go.GetComponent<CounterMountedItem>();
+        if (mounted != null)
+        {
+            mounted.surface?.Release(mounted);
+            go.transform.SetParent(null, true);
+        }
+        else if (grid != null && go.GetComponent<CustomerWallDoor>() == null)
         {
             var fp = go.GetComponent<BuildFootprint>();
             if (fp != null) fp.EnsureMatchesPlacedItem();
@@ -476,7 +497,12 @@ public class PurchaseUndoManager : MonoBehaviour
                 grid.SetOccupied(ox, oy, sizeX, sizeY, false);
         }
 
+        go.SetActive(false);
         Object.Destroy(go);
         return true;
     }
+
+    internal static bool HasMountedStations(GameObject placed) =>
+        placed.GetComponent<CounterSurface>() != null
+        && placed.GetComponentInChildren<CounterMountedItem>(true) != null;
 }

@@ -14,7 +14,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::MilestoneDefinition
   milestoneId: milestone_04
   displayName: Process Optimization
-  description: Improve one product line and check how the change affects output across the kitchen.
+  description: Put it all together. Balance workflows, staffing, and supply to meet demand, then use shift results to improve every line.
   completionDialogue:
   - Find the step holding up the kitchen and change one thing at a time. Check what reaches Pickup and how many customers get served.
   - A faster station can move the bottleneck somewhere else. Follow the work through the whole kitchen before deciding what to improve next.

@@ -1329,6 +1329,7 @@ public class ManagementModeController : MonoBehaviour
             if (TMP_Settings.defaultFontAsset != null) label.font = TMP_Settings.defaultFontAsset;
             stationStateButtons[i] = button;
             stationStateButtonLabels[i] = label;
+            GameUITheme.ApplyCompactControlEffects(button, GameUITheme.StationStatusColors[i]);
             button.onClick.AddListener(() => ToggleStationStateExplanation(category));
         }
 
@@ -1366,21 +1367,19 @@ public class ManagementModeController : MonoBehaviour
         StationRuntimeMetrics metrics = StationRuntimeMetrics.EnsureOn(selectedStation.gameObject);
         GetStationStatePercentages(metrics, out int working, out int blocked,
             out int starved, out int idle);
-        SetStationStateButton(0, "WORKING", working, "#55C9A5");
-        SetStationStateButton(1, "BLOCKED", blocked, "#E27676");
-        SetStationStateButton(2, "STARVED", starved, "#E2B455");
-        SetStationStateButton(3, "IDLE", idle, "#B7BEC5");
+        SetStationStateButton(0, "WORKING", working);
+        SetStationStateButton(1, "BLOCKED", blocked);
+        SetStationStateButton(2, "STARVED", starved);
+        SetStationStateButton(3, "IDLE", idle);
     }
 
     internal Button TutorialStationStateTarget(int index) => stationStateButtons[index];
 
-    void SetStationStateButton(int index, string label, int percent, string color)
+    void SetStationStateButton(int index, string label, int percent)
     {
         if (index < 0 || index >= stationStateButtonLabels.Length
             || stationStateButtonLabels[index] == null) return;
         stationStateButtonLabels[index].text = label + "  " + percent + "%";
-        if (ColorUtility.TryParseHtmlString(color, out Color parsed))
-            stationStateButtonLabels[index].color = parsed;
     }
 
     void ToggleStationStateExplanation(int category)

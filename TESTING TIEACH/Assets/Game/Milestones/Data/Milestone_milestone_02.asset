@@ -14,7 +14,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::MilestoneDefinition
   milestoneId: milestone_02
   displayName: Demand and Capacity
-  description: Compare how quickly customers order with how quickly the process can produce items.
+  description: Compare orders and finished items per minute. Find where workers or stations limit how much the kitchen can serve.
   completionDialogue:
   - You are matching station capacity to the flow. A fast station cannot help if
     the next step cannot take its output.

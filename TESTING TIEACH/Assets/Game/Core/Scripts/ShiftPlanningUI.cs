@@ -1451,7 +1451,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
                 row.rate.text = rate.ToString("0.#") + "/min";
                 row.predictedRate.text = FormatPredictedOutputRate(item);
                 row.shiftTotal.text = shiftTotal.ToString("N0");
-            RefreshPickupDemandCheck(row, config);
+                RefreshPickupDemandCheck(row, config);
                 row.shiftTotal.gameObject.SetActive(!editingMenu);
                 row.menuToggle.gameObject.SetActive(editingMenu);
                 row.menuToggleLabel.text = config.IsItemEnabled(item) ? "Remove" : "Add";
@@ -1498,18 +1498,22 @@ public sealed class ShiftPlanningUI : MonoBehaviour
     static void RefreshPickupDemandCheck(DemandRow row, CustomerOrderConfig config)
     {
         if (row?.pickupDemandMetCheck == null) return;
-        bool meetsDemand = false;
+        bool showCheck = false;
         if (row.item != null && config != null)
         {
             float requiredRate = config.GetCustomerDemandPerMinute(row.item);
             ProductionManager production = ProductionManager.Instance;
             float predictedRate = production != null
                 ? production.GetPredictedOutputPerMinute(row.item) : 0f;
-            meetsDemand = requiredRate > 0f
+            showCheck = requiredRate > 0f
                 && predictedRate + 0.01f >= requiredRate
                 && HasPickupConnectionForItem(row.item, production);
+            if (!showCheck && row.item == config.friesItem
+                && MilestoneProgressManager.Instance?.ActiveMilestoneId == "milestone_01"
+                && OnboardingTutorial.HasCompletedFriesLineTutorial)
+                showCheck = WorkerAssignmentLinkVisuals.HasCompletedPickupFlow(production, row.item);
         }
-        row.pickupDemandMetCheck.gameObject.SetActive(meetsDemand);
+        row.pickupDemandMetCheck.gameObject.SetActive(showCheck);
     }
 
     static bool HasPickupConnectionForItem(ItemDefinition item, ProductionManager production)

@@ -14,7 +14,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::MilestoneDefinition
   milestoneId: tutorial
   displayName: Restaurant Basics
-  description: 'Learn the controls and complete your first service loop.
+  description: 'Learn the controls, connect your first stations, and follow a hamburger order from the register to pickup.
 
 
     Topics:

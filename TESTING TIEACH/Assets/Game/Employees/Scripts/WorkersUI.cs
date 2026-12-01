@@ -89,7 +89,6 @@ public class WorkersUI : MonoBehaviour
     readonly int[] stationHealthPercents = new int[4];
     readonly int[] displayedEfficiencyPercents = { -1, -1, -1, -1 };
     static readonly string[] EfficiencyNames = { "WORKING", "BLOCKED", "STARVED", "IDLE" };
-    static readonly string[] EfficiencyColorHex = { "#55C9A5", "#E27676", "#E2B455", "#B7BEC5" };
     readonly List<ProductionFlowPlan> displayedTabFlows = new List<ProductionFlowPlan>();
     readonly List<string> displayedTabKeys = new List<string>();
     readonly List<Button> displayedTabButtons = new List<Button>();
@@ -878,9 +877,6 @@ public class WorkersUI : MonoBehaviour
             label.fontSizeMin = 10f;
             label.fontSizeMax = 13f;
             label.text = EfficiencyNames[i] + "  0%";
-            label.gameObject.AddComponent<GameUIThemeStyled>();
-            label.color = ColorUtility.TryParseHtmlString(EfficiencyColorHex[i], out Color parsed)
-                ? parsed : Color.white;
             label.textWrappingMode = TextWrappingModes.NoWrap;
             label.alignment = TextAlignmentOptions.Center;
             label.fontStyle = FontStyles.Bold;
@@ -952,13 +948,6 @@ public class WorkersUI : MonoBehaviour
             GameUITheme.TextSecondary, 20f);
         stationHealthEmptyLabel.gameObject.name = "NoStationData";
 
-        Color[] colors =
-        {
-            new Color(0.33f, 0.79f, 0.65f, 1f),
-            new Color(0.89f, 0.46f, 0.46f, 1f),
-            new Color(0.89f, 0.71f, 0.33f, 1f),
-            new Color(0.72f, 0.76f, 0.81f, 1f)
-        };
         for (int i = 0; i < 3; i++)
         {
             Transform row = CreateStationHealthRow(tableObject.transform,
@@ -968,7 +957,7 @@ public class WorkersUI : MonoBehaviour
             stationHealthStationLabels[i].GetComponent<LayoutElement>().flexibleWidth = 1f;
             for (int column = 0; column < 4; column++)
                 stationHealthValueLabels[i, column] = CreateStationHealthCell(row, "0%", 58f,
-                    colors[column], TextAlignmentOptions.Center, false);
+                    GameUITheme.StationStatusColors[column], TextAlignmentOptions.Center, false);
             row.gameObject.SetActive(false);
         }
     }
@@ -1040,8 +1029,14 @@ public class WorkersUI : MonoBehaviour
             if (rowTransform == null) continue;
             stationHealthStationLabels[i] = rowTransform.GetChild(0).GetComponent<TextMeshProUGUI>();
             for (int column = 0; column < 4; column++)
-                stationHealthValueLabels[i, column] = rowTransform.GetChild(column + 1)
-                    .GetComponent<TextMeshProUGUI>();
+            {
+                TextMeshProUGUI label = rowTransform.GetChild(column + 1).GetComponent<TextMeshProUGUI>();
+                stationHealthValueLabels[i, column] = label;
+                if (label == null) continue;
+                label.color = GameUITheme.StationStatusColors[column];
+                if (label.GetComponent<GameUIThemeStyled>() == null)
+                    label.gameObject.AddComponent<GameUIThemeStyled>();
+            }
         }
         systemEfficiencyExplanation = root.Find("StateExplanation")?.GetComponent<TextMeshProUGUI>();
         systemEfficiencyDetailsRow = root.Find("StateButtons");
@@ -1069,14 +1064,8 @@ public class WorkersUI : MonoBehaviour
                 ? buttonTransform.GetComponent<Button>() : null;
             systemEfficiencyButtonLabels[i] = buttonTransform != null
                 ? buttonTransform.Find("Label")?.GetComponent<TextMeshProUGUI>() : null;
-            if (systemEfficiencyButtonLabels[i] != null)
-            {
-                if (systemEfficiencyButtonLabels[i].GetComponent<GameUIThemeStyled>() == null)
-                    systemEfficiencyButtonLabels[i].gameObject.AddComponent<GameUIThemeStyled>();
-                if (ColorUtility.TryParseHtmlString(EfficiencyColorHex[i], out Color labelColor))
-                    systemEfficiencyButtonLabels[i].color = labelColor;
-            }
             if (systemEfficiencyButtons[i] == null) continue;
+            GameUITheme.ApplyCompactControlEffects(systemEfficiencyButtons[i], GameUITheme.StationStatusColors[i]);
             int category = i;
             systemEfficiencyButtons[i].onClick.RemoveAllListeners();
             systemEfficiencyButtons[i].onClick.AddListener(

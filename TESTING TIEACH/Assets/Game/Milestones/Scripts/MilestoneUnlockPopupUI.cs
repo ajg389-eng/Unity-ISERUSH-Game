@@ -340,6 +340,7 @@ public sealed class MilestoneUnlockPopupUI : MonoBehaviour
         for (int i = 0; i < validTopics.Count; i++)
         {
             string topic = validTopics[i];
+            bool isOnboarding = string.Equals(topic, "Onboarding", System.StringComparison.OrdinalIgnoreCase);
             var buttonObject = new GameObject("FocusArea_" + i,
                 typeof(RectTransform), typeof(Image), typeof(Button));
             buttonObject.transform.SetParent(container.transform, false);
@@ -347,12 +348,15 @@ public sealed class MilestoneUnlockPopupUI : MonoBehaviour
             background.color = GameUITheme.Surface;
             Button button = buttonObject.GetComponent<Button>();
             button.targetGraphic = background;
-            ColorBlock colors = button.colors;
-            colors.normalColor = GameUITheme.Surface;
-            colors.highlightedColor = GameUITheme.SurfaceHover;
-            colors.pressedColor = GameUITheme.Accent;
-            colors.selectedColor = GameUITheme.SurfaceHover;
-            button.colors = colors;
+            if (!isOnboarding)
+            {
+                ColorBlock colors = button.colors;
+                colors.normalColor = GameUITheme.Surface;
+                colors.highlightedColor = GameUITheme.SurfaceHover;
+                colors.pressedColor = GameUITheme.Accent;
+                colors.selectedColor = GameUITheme.SurfaceHover;
+                button.colors = colors;
+            }
             Outline outline = buttonObject.AddComponent<Outline>();
             outline.effectColor = GameUITheme.Accent;
             outline.effectDistance = new Vector2(1f, -1f);
@@ -369,6 +373,14 @@ public sealed class MilestoneUnlockPopupUI : MonoBehaviour
             label.rectTransform.offsetMin = new Vector2(8f, 2f);
             label.rectTransform.offsetMax = new Vector2(-8f, -2f);
             label.GetComponent<LayoutElement>().ignoreLayout = true;
+
+            if (isOnboarding)
+            {
+                GameUITheme.ApplyCompactControlEffects(button);
+                background.color = GameUITheme.RaisedSlateHover;
+                label.color = Color.white;
+                label.gameObject.AddComponent<GameUIThemeStyled>();
+            }
 
             string selectedTopic = topic;
             button.onClick.AddListener(() => OpenFocusAreaInGuidebook(selectedTopic));

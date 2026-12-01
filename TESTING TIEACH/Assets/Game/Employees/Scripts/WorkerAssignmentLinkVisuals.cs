@@ -92,6 +92,8 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
     {
         if (Instance == null) return;
         Instance.forceShowAllRecipePreviews = !Instance.forceShowAllRecipePreviews;
+        if (!Instance.forceShowAllRecipePreviews)
+            Instance.RefreshCompletedPreviewFlows();
         Instance.Refresh();
     }
 
@@ -384,14 +386,41 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
     static bool IsFlowCompleteAndMeetingDemand(ProductionFlowPlan flow,
         ProductionManager production, CustomerOrderConfig config)
     {
-        if (flow == null || production == null || config == null
-            || flow.stations == null || flow.stations.Count == 0)
+        if (!TryGetCompletedPickupOutputs(flow, out var outputItemsAtPickup))
             return false;
+
+        foreach (ItemDefinition item in outputItemsAtPickup)
+        {
+            // The fries lesson checks the connections before workers or daily demand are set up.
+            if (item == config.friesItem && OnboardingTutorial.HasCompletedFriesLineTutorial)
+                continue;
+
+            float requiredRate = config.GetCustomerDemandPerMinute(item);
+            if (requiredRate <= 0f
+                || production.GetPredictedOutputPerMinute(flow, item) + 0.01f < requiredRate)
+                return false;
+        }
+        return true;
+    }
+
+    internal static bool HasCompletedPickupFlow(ProductionManager production, ItemDefinition item)
+    {
+        if (production?.productionFlows == null || item == null) return false;
+        foreach (ProductionFlowPlan flow in production.productionFlows)
+            if (TryGetCompletedPickupOutputs(flow, out var outputs) && outputs.Contains(item))
+                return true;
+        return false;
+    }
+
+    static bool TryGetCompletedPickupOutputs(ProductionFlowPlan flow, out HashSet<ItemDefinition> outputItemsAtPickup)
+    {
+        outputItemsAtPickup = null;
+        if (flow?.stations == null || flow.stations.Count == 0) return false;
         flow.EnsureLegacyConnections();
         if (flow.connections == null || flow.connections.Count == 0) return false;
 
         var requiredInputs = new List<ItemDefinition>();
-        var outputItemsAtPickup = new HashSet<ItemDefinition>();
+        outputItemsAtPickup = new HashSet<ItemDefinition>();
         bool foundPickup = false;
         foreach (GameObject station in flow.stations)
         {
@@ -428,16 +457,7 @@ public class WorkerAssignmentLinkVisuals : MonoBehaviour
             ItemDefinition output = GetSelectedStationItem(edge.from);
             if (output != null) outputItemsAtPickup.Add(output);
         }
-        if (!foundPickup || outputItemsAtPickup.Count == 0) return false;
-
-        foreach (ItemDefinition item in outputItemsAtPickup)
-        {
-            float requiredRate = config.GetCustomerDemandPerMinute(item);
-            if (requiredRate <= 0f
-                || production.GetPredictedOutputPerMinute(flow, item) + 0.01f < requiredRate)
-                return false;
-        }
-        return true;
+        return foundPickup && outputItemsAtPickup.Count > 0;
     }
 
     static bool HasOutgoingConnection(ProductionFlowPlan flow, GameObject station)

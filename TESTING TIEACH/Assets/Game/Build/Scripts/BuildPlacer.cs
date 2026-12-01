@@ -1818,7 +1818,7 @@ public class BuildPlacer : MonoBehaviour
         postTutorialActionMenu?.ShowMessage(message);
     }
 
-    public void DeleteSelectedStationsAndRefund()
+    public void RemoveSelectedStations()
     {
         bool tutorialRemoval = OnboardingTutorial.BlocksProgression;
         if (tutorialRemoval && (selectedObjects.Count != 1
@@ -1831,33 +1831,40 @@ public class BuildPlacer : MonoBehaviour
         }
         if (HasFixedDoorSelected)
         {
-            ShowStationActionMessage("The entrance door cannot be deleted");
+            ShowStationActionMessage("The entrance door cannot be removed");
             return;
         }
 
         PurchaseUndoManager undo = PurchaseUndoManager.Ensure();
         if (undo == null)
         {
-            ShowStationActionMessage("Unable to refund this station");
+            ShowStationActionMessage("Unable to remove this station");
             return;
         }
 
-        int deleted = 0;
+        int removed = 0;
+        bool counterHasMountedStations = false;
         for (int i = selectedObjects.Count - 1; i >= 0; i--)
         {
             GameObject root = selectedObjects[i];
             if (root == null) { selectedObjects.RemoveAt(i); continue; }
             if (tutorialRemoval && !OnboardingTutorial.CanRemoveTutorialPurchasedPantry(root)) continue;
-            if (!undo.DeletePlacedStationAndRefund(root, OnboardingTutorial.GetPracticePantryRefund(root))) continue;
+            if (!undo.TryStorePlacedStation(root, OnboardingTutorial.GetPracticePantryRefund(root)))
+            {
+                counterHasMountedStations |= PurchaseUndoManager.HasMountedStations(root);
+                continue;
+            }
             OnboardingTutorial.NotifyTutorialPantryRemoved(root);
             root.GetComponent<StationSelectionHighlight>()?.SetSelected(false);
             selectedObjects.RemoveAt(i);
-            deleted++;
+            removed++;
         }
 
-        if (deleted == 0)
-            ShowStationActionMessage("Unable to delete this station");
-        else
+        if (counterHasMountedStations)
+            ShowStationActionMessage("Store mounted stations before storing their counter");
+        else if (removed == 0)
+            ShowStationActionMessage("Unable to remove this station");
+        if (removed > 0)
             Sfx.Play(SfxId.BuildPlace);
         actionBar?.Refresh();
     }
@@ -3576,7 +3583,7 @@ public sealed class BuildStationActionBar : MonoBehaviour
             moveButton = CreateButton("Move", "Move", 150f, () => placer?.BeginMoveSelected());
         deleteButton = transform.Find("Delete")?.GetComponent<Button>();
         if (deleteButton == null)
-            deleteButton = CreateButton("Delete", "Delete", 150f, () => placer?.DeleteSelectedStationsAndRefund());
+            deleteButton = CreateButton("Delete", "Delete", 150f, () => placer?.RemoveSelectedStations());
 
         GameUITheme.ApplyTo(transform);
         if (moveButton != null)

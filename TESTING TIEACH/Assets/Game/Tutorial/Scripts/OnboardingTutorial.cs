@@ -57,6 +57,9 @@ public class OnboardingTutorial : MonoBehaviour
     public static bool IsRecipeTutorialActive => IsCurrentStep(step => step.requireRecipeScreen);
     internal static bool IsFirstDayRecipeAccessLocked => IsFirstDayFeatureLockedUntil(MilestoneOneRecipesStep);
     internal static bool IsFirstDayObjectivesAccessLocked => IsFirstDayFeatureLockedUntil(MilestoneOneObjectivesStep);
+    internal static bool HasCompletedFriesLineTutorial => Instance != null
+        && (Instance.milestoneOneIntroProgress > MilestoneOneFlowDemoStep
+            || Instance.IsFriesLineTutorial && Instance.friesLineTutorialStage >= 7);
     internal static bool IsAnalyticsAccessLocked => IsComplete
         && !MilestoneFeatures.HasReached(MilestoneFeatures.CapacityAndOptimization);
 
@@ -4499,7 +4502,9 @@ public class OnboardingTutorial : MonoBehaviour
                 : "Choose <b>Buy</b> on the Pantry card, then click a clear floor tile.",
             2 when IsFirstDayBuildLesson => "Open <b>Workers</b> and select the new Pantry. Click its ingredient box and choose <b>Potatoes</b>.",
             _ when BuildTutorialComplete => "Practice complete. Now you can set up your own stations.",
-            _ => "Switch to <b>Stations</b>, select the practice Pantry, and click <b>Delete</b> to refund it."
+            _ => GetPracticePantryRefund(buildTutorialPantry).HasValue
+                ? "Switch to <b>Stations</b>, select the practice Pantry, and click <b>Delete</b> to refund it."
+                : "Switch to <b>Stations</b>, select the practice Pantry, and click <b>Delete</b> to return it to inventory."
         };
         SetTutorialBodyText(text);
         RefreshAdvanceGate();
@@ -7357,7 +7362,7 @@ public class OnboardingTutorial : MonoBehaviour
     }
 
     internal static int? GetPracticePantryRefund(GameObject target) =>
-        CanRemoveTutorialPurchasedPantry(target) && Instance.IsFirstDayBuildLesson
+        CanRemoveTutorialPurchasedPantry(target) && Instance.buildTutorialPantryPaid > 0
             ? Instance.buildTutorialPantryPaid : (int?)null;
 
     internal static bool IsPracticePantryBeingConfigured(GameObject target) =>

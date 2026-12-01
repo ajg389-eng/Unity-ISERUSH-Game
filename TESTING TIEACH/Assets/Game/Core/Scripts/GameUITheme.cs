@@ -65,6 +65,14 @@ public class GameUITheme : MonoBehaviour
     public static readonly Color TextSecondary = MutedText;
     public static readonly Color Edge = new Color(0.08f, 0.095f, 0.115f, 0.82f);
 
+    internal static readonly Color[] StationStatusColors =
+    {
+        Hex(0x71, 0xD6, 0x82), // Working
+        Hex(0xF2, 0x76, 0x76), // Blocked
+        Hex(0xFF, 0xA1, 0x5C), // Starved
+        Hex(0xF5, 0xD7, 0x63), // Idle
+    };
+
     const int ButtonStyleVersion = 4;
     const float MinimumBodyTextSize = 16f;
     const float MinimumCompactTextSize = 13f;
@@ -359,8 +367,9 @@ public class GameUITheme : MonoBehaviour
     /// <summary>
     /// Adds the shared font, edge, and shadow to a compact control without
     /// replacing colors managed by its gameplay state or scaling its text.
+    /// An optional accent colors the label and its corresponding side marker.
     /// </summary>
-    public static void ApplyCompactControlEffects(Button button)
+    public static void ApplyCompactControlEffects(Button button, Color? accent = null)
     {
         if (button == null) return;
         EnsureHoverFeedback(button);
@@ -371,13 +380,16 @@ public class GameUITheme : MonoBehaviour
         {
             ApplyTitleScreenFont(tmp);
             KeepTextReadable(tmp);
-            tmp.color = TextPrimary;
+            tmp.color = accent ?? TextPrimary;
             tmp.fontStyle |= FontStyles.Bold;
             tmp.alignment = TextAlignmentOptions.Center;
             tmp.raycastTarget = false;
+            if (accent.HasValue && tmp.GetComponent<GameUIThemeStyled>() == null)
+                tmp.gameObject.AddComponent<GameUIThemeStyled>();
         }
 
         AddEdge(button.gameObject, new Vector2(1f, -1f));
+        if (accent.HasValue) EnsureAccent(button.transform, accent.Value);
 
         DisableButtonMotion(button);
 
