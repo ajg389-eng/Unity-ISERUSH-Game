@@ -486,7 +486,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         startShiftButton.gameObject.SetActive(!IsPlanCompact);
         planCollapseButton.gameObject.SetActive(!planCondensedForOverlay && !planCollapsedForTutorial);
         planCollapseLabel.text = IsPlanCompact ? "Expand" : "Collapse";
-        dayTitle.alignment = planCondensedForOverlay ? TextAlignmentOptions.Center : TextAlignmentOptions.Left;
+        dayTitle.alignment = IsPlanCompact ? TextAlignmentOptions.Center : TextAlignmentOptions.Left;
         var rect = (RectTransform)panelRoot.transform;
         rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(planCondensedForOverlay ? 0.5f : 1f, 0f);
         rect.anchoredPosition = new Vector2(planCondensedForOverlay ? 0f : -20f, 20f);
@@ -604,7 +604,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         // Keep the final action clear of the card edge even when the menu list
         // or wrapped summary changes height.
         layout.padding = new RectOffset(18, 18, 16, 18);
-        layout.spacing = 5f;
+        layout.spacing = 8f;
         layout.childAlignment = TextAnchor.UpperLeft;
         layout.childControlWidth = true;
         layout.childControlHeight = true;
@@ -637,11 +637,11 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         planIntro.textWrappingMode = TextWrappingModes.Normal;
 
         shiftDurationText = CreateText(planBody.transform, "ShiftDuration",
-            "SHIFT LENGTH  10:00 AM–10:00 PM  |  12 MINUTES AT 1x",
-            14f, FontStyles.Bold, 20f, Color.white);
+            "SHIFT LENGTH  10:00 AM–10:00 PM\n12 MINUTES AT 1x  |  SHIFT COST $0",
+            16f, FontStyles.Bold, 44f, Color.white);
 
-        CreateText(planBody.transform, "DemandHeading", "MENU", 14f,
-            FontStyles.Bold, 20f, GameUITheme.Accent);
+        CreateText(planBody.transform, "DemandHeading", "MENU", 18f,
+            FontStyles.Bold, 25f, GameUITheme.Accent);
         editMenuButton = CreateCompactButton(planBody.transform, "EditMenu", "Edit Menu",
             34f, 15f, HudTabColors.Strip);
         editMenuLabel = editMenuButton.GetComponentInChildren<TextMeshProUGUI>();
@@ -731,17 +731,17 @@ public sealed class ShiftPlanningUI : MonoBehaviour
 
         TextMeshProUGUI message = CreateText(card.transform, "WarningMessage",
             "Predicted output is below scheduled demand for one or more menu items. Check each item's demand and predicted rate, then adjust station targets, recipes, workers, or flow links before starting.",
-            17f, FontStyles.Normal, 76f, GameUITheme.TextPrimary);
+            19f, FontStyles.Normal, 90f, GameUITheme.TextPrimary);
         message.textWrappingMode = TextWrappingModes.Normal;
         message.text = ISEVocabularyHighlighter.Highlight(message.text);
         ISEGlossaryLinkHandler.Attach(message);
 
         startShiftWarningDetails = CreateText(card.transform, "WarningItemRates",
-            string.Empty, 15f, FontStyles.Bold, 100f, GameUITheme.TextPrimary);
+            string.Empty, 17f, FontStyles.Bold, 100f, GameUITheme.TextPrimary);
         startShiftWarningDetails.textWrappingMode = TextWrappingModes.Normal;
         startShiftWarningDetails.enableAutoSizing = true;
-        startShiftWarningDetails.fontSizeMin = 12f;
-        startShiftWarningDetails.fontSizeMax = 15f;
+        startShiftWarningDetails.fontSizeMin = 15f;
+        startShiftWarningDetails.fontSizeMax = 17f;
         startShiftWarningDetails.alignment = TextAlignmentOptions.MidlineLeft;
         ISEGlossaryLinkHandler.Attach(startShiftWarningDetails);
 
@@ -749,7 +749,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
             typeof(HorizontalLayoutGroup), typeof(LayoutElement));
         actions.transform.SetParent(card.transform, false);
         LayoutElement actionsSize = actions.GetComponent<LayoutElement>();
-        actionsSize.minHeight = actionsSize.preferredHeight = 48f;
+        actionsSize.minHeight = actionsSize.preferredHeight = 52f;
         actionsSize.flexibleHeight = 0f;
         HorizontalLayoutGroup actionsLayout = actions.GetComponent<HorizontalLayoutGroup>();
         actionsLayout.spacing = 10f;
@@ -760,9 +760,9 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         actionsLayout.childForceExpandHeight = false;
 
         Button reviewButton = CreateCompactButton(actions.transform, "ReviewPlanButton",
-            "REVIEW PLAN", 46f, 12f, GameUITheme.Charcoal);
+            "REVIEW PLAN", 50f, 16f, GameUITheme.Charcoal);
         Button continueButton = CreateCompactButton(actions.transform, "StartAnywayButton",
-            "START SHIFT ANYWAY", 46f, 12f, GameUITheme.Positive);
+            "START SHIFT ANYWAY", 50f, 16f, GameUITheme.Positive);
         startShiftAnywayButton = continueButton;
         foreach (Button button in new[] { reviewButton, continueButton })
         {
@@ -1600,13 +1600,13 @@ public sealed class ShiftPlanningUI : MonoBehaviour
     {
         string summary;
         if (timeManager == null)
-            summary = "SHIFT LENGTH  12 MINUTES AT 1x";
+            summary = "SHIFT LENGTH\n12 MINUTES AT 1x";
         else
         {
             float durationMinutes = GetShiftDurationMinutes();
             summary = "SHIFT LENGTH  " + FormatShiftHour(timeManager.dayStartHour)
                 + "–" + FormatShiftHour(timeManager.dayEndHour)
-                + "  |  " + durationMinutes.ToString("0.#") + " MINUTES AT 1x";
+                + "\n" + durationMinutes.ToString("0.#") + " MINUTES AT 1x";
         }
 
         int operatingCost = ProductionManager.Instance != null
@@ -1774,7 +1774,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         LayoutElement detailsSize = startShiftWarningDetails.GetComponent<LayoutElement>();
         if (detailsSize != null)
         {
-            float detailHeight = Mathf.Clamp(24f + shortfalls.Count * 16f, 46f, 320f);
+            float detailHeight = Mathf.Clamp(30f + shortfalls.Count * 22f, 54f, 360f);
             detailsSize.minHeight = detailsSize.preferredHeight = detailHeight;
         }
 
@@ -1783,7 +1783,7 @@ public sealed class ShiftPlanningUI : MonoBehaviour
         if (canvasRect != null && startShiftWarningCardRect != null)
         {
             float width = Mathf.Min(620f, Mathf.Max(320f, canvasRect.rect.width - 48f));
-            float desiredHeight = 242f + (detailsSize != null ? detailsSize.preferredHeight : 100f);
+            float desiredHeight = 260f + (detailsSize != null ? detailsSize.preferredHeight : 100f);
             float availableHeight = Mathf.Max(280f, canvasRect.rect.height - 48f);
             float height = Mathf.Min(desiredHeight, availableHeight);
             startShiftWarningCardRect.sizeDelta = new Vector2(width, height);

@@ -249,6 +249,9 @@ public class OnboardingTutorial : MonoBehaviour
     bool IsFeatureIntroduced(Button button)
     {
         if (button == null) return false;
+        PauseMenuUI pauseMenu = button.GetComponentInParent<PauseMenuUI>(true);
+        if (pauseMenu != null)
+            return button.gameObject.name != "CreditsButton";
         if (canvasRoot != null && button.transform.IsChildOf(canvasRoot.transform)) return true;
         if (button.GetComponentInParent<MilestoneUnlockPopupUI>(true) != null
             || button.GetComponentInParent<DebugMenu>(true) != null
@@ -333,7 +336,8 @@ public class OnboardingTutorial : MonoBehaviour
         }
 
         if (button.GetComponentInParent<BuildStationActionBar>(true) != null)
-            return buttonName == "Move" && stepIndex >= 3;
+            return (buttonName == "Move" && stepIndex >= 3)
+                || (buttonName == "Delete" && buildTutorialStage == DeletePantryStage);
 
         if (button.GetComponentInParent<ShiftPlanningUI>(true) != null)
             return stepIndex >= 1;
@@ -2943,7 +2947,10 @@ public class OnboardingTutorial : MonoBehaviour
 
         calloutArrow.gameObject.SetActive(true);
         calloutArrow.anchorMin = calloutArrow.anchorMax = calloutArrow.pivot = new Vector2(0.5f, 0.5f);
-        const float pointerSize = 80f;
+        bool placementHintTarget = calloutTarget != null
+            && calloutTarget.name == "InstructionPanel"
+            && calloutTarget.GetComponentInParent<BuildStationActionBar>(true) != null;
+        float pointerSize = placementHintTarget ? 52f : 80f;
         const float pointerTipNormalizedOffset = 20f / 64f;
         const float pointerBaseAngle = 135f;
         float angle = Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg - pointerBaseAngle;
@@ -5077,7 +5084,7 @@ public class OnboardingTutorial : MonoBehaviour
         {
             ClearHighlight();
             SetTutorialBodyText(BaselinePracticeRunComplete
-                ? ImprovedLayoutProgressText() + "\nClick <b>Finish</b> to unlock Milestone 1."
+                ? ImprovedLayoutProgressText() + "\n\nClick <b>Finish</b> to unlock <b>Milestone 1</b>."
                 : $"Watch the new layout serve the same {BaselineRunCustomerCount}-customer rush.\n"
                     + ImprovedLayoutProgressText());
             return;
@@ -5156,9 +5163,14 @@ public class OnboardingTutorial : MonoBehaviour
 
     string ImprovedLayoutProgressText()
     {
-        string progress = $"{baselineCustomersServed} served · {PracticeCustomersRemaining} remaining";
+        string progress = $"<b><color=#6F9D89>{baselineCustomersServed} served</color></b>";
+        if (BaselinePracticeRunComplete && baselineCustomersLeft == 0)
+            return progress + "   ·   Rush complete";
+
+        if (PracticeCustomersRemaining > 0)
+            progress += $"   ·   <b>{PracticeCustomersRemaining} remaining</b>";
         if (baselineCustomersLeft > 0)
-            progress += $" · {baselineCustomersLeft} left without service";
+            progress += $"   ·   <color=#D8B365>{baselineCustomersLeft} unserved</color>";
         return progress;
     }
 

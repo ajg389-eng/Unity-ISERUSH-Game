@@ -192,6 +192,7 @@ public sealed class InputPromptLibrary : ScriptableObject
             rowRect.anchorMax = Vector2.one;
             rowRect.offsetMin = new Vector2(14f, 2f);
             rowRect.offsetMax = new Vector2(-14f, -2f);
+            rowRect.anchoredPosition = new Vector2(-36f, 0f);
         }
 
         HorizontalLayoutGroup layout = row.GetComponent<HorizontalLayoutGroup>();
@@ -278,7 +279,7 @@ public sealed class InputPromptLibrary : ScriptableObject
         textObject.transform.SetParent(parent, false);
         TextMeshProUGUI text = textObject.GetComponent<TextMeshProUGUI>();
         text.text = value;
-        text.fontSize = 15f;
+        text.fontSize = 18f;
         text.fontStyle = FontStyles.Bold;
         text.color = GameUITheme.TextPrimary;
         text.alignment = TextAlignmentOptions.Center;

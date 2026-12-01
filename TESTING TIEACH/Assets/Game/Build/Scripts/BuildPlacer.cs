@@ -642,8 +642,8 @@ public class BuildPlacer : MonoBehaviour
         if (dragging)
         {
             instruction = rotationLocked
-                ? "LMB: Place    Right-drag: Camera    ESC: Cancel"
-                : "LMB: Place    R: Rotate station    Right-drag: Camera    ESC: Cancel";
+                ? "LMB: Place    RMB: Camera    ESC: Cancel"
+                : "LMB: Place    R: Rotate    RMB: Camera    ESC: Cancel";
         }
         else if (IsPickupStationDefinition(placingItem))
             instruction = "Click a counter slot    LMB: Place    ESC: Cancel";
@@ -3553,8 +3553,8 @@ public sealed class BuildStationActionBar : MonoBehaviour
         StretchLabel(selectionLabel.rectTransform, 16f);
         selectionLabel.alignment = TextAlignmentOptions.Center;
         selectionLabel.enableAutoSizing = true;
-        selectionLabel.fontSizeMin = 11f;
-        selectionLabel.fontSizeMax = 15f;
+        selectionLabel.fontSizeMin = 15f;
+        selectionLabel.fontSizeMax = 17f;
 
         messageLabel = instruction.Find("Message")?.GetComponent<TextMeshProUGUI>();
         if (messageLabel == null)
@@ -3675,7 +3675,8 @@ public sealed class BuildStationActionBar : MonoBehaviour
 
         if (instructionPanel == null) return;
         RectTransform instructionRect = (RectTransform)instructionPanel.transform;
-        instructionRect.sizeDelta = new Vector2(barRect.rect.width, 54f);
+        float instructionWidth = Mathf.Min(720f, Mathf.Max(240f, canvasWidth - 32f));
+        instructionRect.sizeDelta = new Vector2(instructionWidth, 54f);
     }
 
     static void SetButtonWidth(Button button, float width)

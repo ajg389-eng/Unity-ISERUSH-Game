@@ -163,7 +163,7 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
         instructionRect.anchorMax = new Vector2(0.5f, 0f);
         instructionRect.pivot = new Vector2(0.5f, 1f);
         instructionRect.anchoredPosition = Vector2.zero;
-        instructionRect.sizeDelta = new Vector2(440f, 36f);
+        instructionRect.sizeDelta = new Vector2(620f, 54f);
         Image instructionBackground = instructionPanel.GetComponent<Image>();
         instructionBackground.color = HudTabColors.Strip;
         instructionBackground.raycastTarget = false;
@@ -172,8 +172,8 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
         StretchLabel(selectionLabel.rectTransform, 16f);
         selectionLabel.alignment = TextAlignmentOptions.Center;
         selectionLabel.enableAutoSizing = true;
-        selectionLabel.fontSizeMin = 11f;
-        selectionLabel.fontSizeMax = 15f;
+        selectionLabel.fontSizeMin = 15f;
+        selectionLabel.fontSizeMax = 17f;
 
         messageLabel = GetOrCreateLabel(instruction, "Message");
         StretchLabel(messageLabel.rectTransform, 16f);
@@ -347,7 +347,10 @@ public sealed class PostTutorialStationActionMenu : MonoBehaviour
         SetButtonWidth(moveButton, buttonWidth);
         SetButtonWidth(deleteButton, buttonWidth);
         if (instructionPanel != null)
-            ((RectTransform)instructionPanel.transform).sizeDelta = new Vector2(width, 36f);
+        {
+            float instructionWidth = Mathf.Min(720f, Mathf.Max(240f, canvasWidth - 32f));
+            ((RectTransform)instructionPanel.transform).sizeDelta = new Vector2(instructionWidth, 54f);
+        }
     }
 
     static void SetButtonWidth(Button button, float width)
