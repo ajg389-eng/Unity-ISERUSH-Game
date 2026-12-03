@@ -2025,6 +2025,7 @@ public class BuildPlacer : MonoBehaviour
 
         if (!Input.GetMouseButtonDown(0)) return;
         bool stationMoved = false;
+        List<GameObject> movedStations = new List<GameObject>();
         foreach (GroupMoveMember member in groupMoveMembers)
         {
             grid.SetOccupied(anchorX + member.offsetX, anchorY + member.offsetY,
@@ -2032,14 +2033,19 @@ public class BuildPlacer : MonoBehaviour
             grid.ReserveInteractionHighlightForPlacement(
                 member.root.GetComponent<StationInteractionTiles>());
             ReleasePlacementPreviewTint(member.root);
-            stationMoved |= member.root.GetComponent<StationNode>() != null
+            bool memberMoved = member.root.GetComponent<StationNode>() != null
                 && (anchorX + member.offsetX != member.originalX
                     || anchorY + member.offsetY != member.originalY);
+            if (memberMoved)
+            {
+                stationMoved = true;
+                movedStations.Add(member.root);
+            }
         }
         Physics.SyncTransforms();
         groupMoveMembers.Clear();
         if (stationMoved)
-            TutorialVoiceEvents.Raise(TutorialVoiceEventId.StationRepositioned);
+            TutorialVoiceEvents.Raise(TutorialVoiceEventId.StationRepositioned, movedStations);
         SetHint(IsPlacing);
         actionBar?.Refresh();
         Sfx.Play(SfxId.BuildPlace);
@@ -2455,7 +2461,7 @@ public class BuildPlacer : MonoBehaviour
             && (Vector3.Distance(movedObject.transform.position, dragOriginalPosition) > 0.05f
                 || Quaternion.Angle(movedObject.transform.rotation, dragOriginalWorldRotation) > 1f);
         if (moved && movedObject.GetComponent<StationNode>() != null)
-            TutorialVoiceEvents.Raise(TutorialVoiceEventId.StationRepositioned);
+            TutorialVoiceEvents.Raise(TutorialVoiceEventId.StationRepositioned, movedObject);
 
         if (grid != null && movedObject != null)
             grid.ReserveInteractionHighlightForPlacement(

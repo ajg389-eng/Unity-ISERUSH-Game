@@ -264,7 +264,7 @@ public class GameTimeUI : MonoBehaviour
         GameUITheme.ApplyCompactControlEffects(fastForwardButton);
         GameIconLibrary.ApplyToButton(pauseButton, GameIconId.Pause, 21f, 0f, true);
         GameIconLibrary.ApplyToButton(playButton, GameIconId.Play, 21f, 0f, true);
-        GameIconLibrary.ApplyToButton(fastForwardButton, GameIconId.FastForward, 21f, 0f, true);
+        ConfigureFastForwardButtonGlyph();
 
         pauseButton.transform.SetSiblingIndex(0);
         playButton.transform.SetSiblingIndex(1);
@@ -347,6 +347,35 @@ public class GameTimeUI : MonoBehaviour
             fastHighlight = fastForwardButton.GetComponent<Image>();
     }
 
+    void ConfigureFastForwardButtonGlyph()
+    {
+        if (fastForwardButton == null) return;
+        Transform oldIcon = fastForwardButton.transform.Find("KenneyIcon");
+        if (oldIcon != null) oldIcon.gameObject.SetActive(false);
+        TextMeshProUGUI label = fastForwardButton.GetComponentInChildren<TextMeshProUGUI>(true);
+        if (label == null)
+        {
+            GameObject labelObject = new GameObject("Text", typeof(RectTransform));
+            labelObject.transform.SetParent(fastForwardButton.transform, false);
+            label = labelObject.AddComponent<TextMeshProUGUI>();
+            RectTransform rect = label.rectTransform;
+            rect.anchorMin = Vector2.zero;
+            rect.anchorMax = Vector2.one;
+            rect.offsetMin = Vector2.zero;
+            rect.offsetMax = Vector2.zero;
+            if (TMP_Settings.defaultFontAsset != null)
+                label.font = TMP_Settings.defaultFontAsset;
+        }
+        label.gameObject.SetActive(true);
+        label.enabled = true;
+        float rate = timeManager != null ? timeManager.SelectedFastForwardRate : 2f;
+        label.text = rate >= 10f ? ">>>" : ">>";
+        label.fontSize = 15f;
+        label.fontStyle = FontStyles.Bold;
+        label.enableWordWrapping = false;
+        label.alignment = TextAlignmentOptions.Center;
+    }
+
     T FindComponentByNames<T>(params string[] names) where T : Component
     {
         foreach (var name in names)
@@ -427,6 +456,7 @@ public class GameTimeUI : MonoBehaviour
                 if (timeManager != null)
                 {
                     timeManager.SetSpeed(GameTimeManager.SpeedMode.FastForward);
+                    OnboardingTutorial.NotifyTutorialTimeControlArrowClicked(rateSelector: false);
                     OnboardingTutorial.NotifyTutorialFastForwardButtonClicked();
                 }
             });
@@ -439,6 +469,7 @@ public class GameTimeUI : MonoBehaviour
             {
                 Sfx.Play(SfxId.UiClick);
                 timeManager?.CycleFastForwardRate();
+                OnboardingTutorial.NotifyTutorialTimeControlArrowClicked(rateSelector: true);
                 OnboardingTutorial.NotifyTutorialFastForwardButtonClicked();
                 OnboardingTutorial.NotifyTutorialFastForwardRateSelected();
                 Refresh();
@@ -499,6 +530,7 @@ public class GameTimeUI : MonoBehaviour
             }
             fastForwardRateButton.interactable = !timeManager.IsShiftOver;
         }
+        ConfigureFastForwardButtonGlyph();
     }
 
     void ApplyClockText()

@@ -19,7 +19,7 @@ public class OnboardingTutorial : MonoBehaviour
     const int MilestoneTwoIntroStep = 5;
     const int MilestoneOneIntroStep = 6;
     const int MilestoneOneFlowDemoStep = 7;
-    const int MilestoneOneRecipesStep = 8;
+    const int MilestoneOneShakeLineStep = 8;
     const int MilestoneOneBuildStep = 9;
     const int MilestoneOneObjectivesStep = 10;
     const int MilestoneThreeSupplyStep = 11;
@@ -38,6 +38,10 @@ public class OnboardingTutorial : MonoBehaviour
     const int BaselineRunCustomerCount = 15;
     const float BaselineRunDurationSeconds = 180f;
     const float FeatureLockRefreshSeconds = 0.35f;
+    const int LayoutFreezerMovedBit = 1;
+    const int LayoutGrillMovedBit = 2;
+    const int LayoutAssemblyMovedBit = 4;
+    const int LayoutAllStationsMovedMask = LayoutFreezerMovedBit | LayoutGrillMovedBit | LayoutAssemblyMovedBit;
 
     public static OnboardingTutorial Instance { get; private set; }
 
@@ -55,7 +59,7 @@ public class OnboardingTutorial : MonoBehaviour
     public static int StationUnlockProgress => BlocksProgression ? Instance.furthestStepIndex : int.MaxValue;
     public static bool IsResearchTutorialActive => IsCurrentStep(step => step.requireResearch);
     public static bool IsRecipeTutorialActive => IsCurrentStep(step => step.requireRecipeScreen);
-    internal static bool IsFirstDayRecipeAccessLocked => IsFirstDayFeatureLockedUntil(MilestoneOneRecipesStep);
+    internal static bool IsFirstDayRecipeAccessLocked => IsFirstDayFeatureLockedUntil(MilestoneOneShakeLineStep);
     internal static bool IsFirstDayObjectivesAccessLocked => IsFirstDayFeatureLockedUntil(MilestoneOneObjectivesStep);
     internal static bool HasCompletedFriesLineTutorial => Instance != null
         && (Instance.milestoneOneIntroProgress > MilestoneOneFlowDemoStep
@@ -431,19 +435,6 @@ public class OnboardingTutorial : MonoBehaviour
         if (IsRecipeTutorialActive) Instance.recipeScreenOpened = true;
     }
 
-    internal static void NotifyFirstDayRecipeReviewed(ItemDefinition item)
-    {
-        OnboardingTutorial tutorial = Instance;
-        if (tutorial == null || !tutorial.IsFirstDayRecipeReview) return;
-        CustomerOrderConfig menu = ProductionManager.Instance?.orderConfig;
-        if (item == null || menu == null) return;
-        if (item == menu.friesItem)
-            tutorial.firstDayFriesReviewed = true;
-        else if (item == menu.drinkItem && tutorial.firstDayFriesReviewed)
-            tutorial.firstDayShakeReviewed = true;
-        tutorial.nextControlHighlightRefresh = 0f;
-    }
-
     public static void NotifyAnalyticsScreenOpened()
     {
         if (!IsAnalyticsTutorialActive) return;
@@ -514,6 +505,39 @@ public class OnboardingTutorial : MonoBehaviour
         Instance.RefreshAdvanceGate();
     }
 
+    public static void NotifyTutorialGlossaryWordClicked(string term)
+    {
+        if (Instance == null || !Instance.running || Instance.stepIndex != 2
+            || !string.Equals(term, "process", System.StringComparison.OrdinalIgnoreCase))
+            return;
+
+        Instance.baselineProcessArrowDismissed = true;
+        if (Instance.calloutArrow != null)
+            Instance.calloutArrow.gameObject.SetActive(false);
+    }
+
+    public static void NotifyTutorialTimeControlArrowClicked(bool rateSelector)
+    {
+        if (Instance == null || !Instance.running || Instance.stepIndex < 0
+            || Instance.stepIndex >= Steps.Length
+            || (!Steps[Instance.stepIndex].requireFastForwardControl
+                && !Steps[Instance.stepIndex].requireTimeControlInteractions))
+            return;
+
+        if (rateSelector)
+        {
+            Instance.fastForwardRateArrowDismissed = true;
+            if (Instance.fastForwardRateHelpArrow != null)
+                Instance.fastForwardRateHelpArrow.gameObject.SetActive(false);
+        }
+        else
+        {
+            Instance.fastForwardArrowDismissed = true;
+            if (Instance.fastForwardHelpArrow != null)
+                Instance.fastForwardHelpArrow.gameObject.SetActive(false);
+        }
+    }
+
     public static void NotifyTutorialPauseButtonClicked()
     {
         if (!IsTimeControlTutorialActive) return;
@@ -563,6 +587,12 @@ public class OnboardingTutorial : MonoBehaviour
         Instance.RefreshAdvanceGate();
     }
 
+    public static void NotifyTutorialCustomerPatienceStarted(CustomerAI customer)
+    {
+        if (Instance != null)
+            Instance.ShowTutorialCustomerPatienceTip(customer);
+    }
+
     public static void NotifySupplierRateChanged()
     {
         if (Instance == null || !Instance.running || !Instance.IsSupplyLesson) return;
@@ -601,6 +631,9 @@ public class OnboardingTutorial : MonoBehaviour
     bool gameplayReady;
     bool liveCustomerSpawned;
     bool baselinePracticeRunStarted;
+    bool baselineProcessArrowDismissed;
+    bool fastForwardArrowDismissed;
+    bool fastForwardRateArrowDismissed;
     float baselinePracticeElapsedSeconds;
     float nextBaselineCustomerAtSeconds;
     int baselineCustomersSpawned;
@@ -658,6 +691,11 @@ public class OnboardingTutorial : MonoBehaviour
     bool tutorialCustomerOrderServed;
     int customerJourneyStage = -1;
     CustomerAI tutorialCustomer;
+    GameObject tutorialPatienceTipCard;
+    RectTransform tutorialPatienceTipCardRect;
+    TextMeshProUGUI tutorialPatienceTipTitle;
+    TextMeshProUGUI tutorialPatienceTipBody;
+    bool tutorialPatienceTipShown;
     PlayerCameraController tutorialFollowCamera;
     readonly Queue<string> customerJourneyCardQueue = new Queue<string>();
     bool customerJourneyCustomerGone;
@@ -672,6 +710,7 @@ public class OnboardingTutorial : MonoBehaviour
     bool inheritedSetupWarningLogged;
     bool preserveLoadedKitchen;
     bool inheritedStationMoved;
+    int layoutMovedStationMask;
     bool observingImprovedLayout;
     bool IsObservingPracticeRun => stepIndex == 2 || observingImprovedLayout;
     float inheritedBaselineRate;
@@ -690,6 +729,7 @@ public class OnboardingTutorial : MonoBehaviour
     public float TutorialBaselineRateForSave => inheritedBaselineRate;
     public float TutorialTargetRateForSave => inheritedTargetRate;
     public bool TutorialStationMovedForSave => inheritedStationMoved;
+    public int LayoutMovedStationMaskForSave => layoutMovedStationMask;
     public bool BaselinePracticeRunStartedForSave => baselinePracticeRunStarted;
     public bool ObservingImprovedLayoutForSave => observingImprovedLayout;
     public int BaselineCustomersSpawnedForSave => baselineCustomersSpawned;
@@ -711,7 +751,6 @@ public class OnboardingTutorial : MonoBehaviour
     int milestoneOneIntroProgress;
     bool IsMilestoneOneIntro => milestoneOneLessonActive && stepIndex >= MilestoneOneIntroStep
         && stepIndex <= MilestoneOneObjectivesStep;
-    bool IsFirstDayRecipeReview => IsMilestoneOneIntro && stepIndex == MilestoneOneRecipesStep;
     bool IsFirstDayBuildLesson => IsMilestoneOneIntro && stepIndex == MilestoneOneBuildStep;
     int DeletePantryStage => IsFirstDayBuildLesson ? 3 : 2;
     bool BuildTutorialComplete => buildTutorialStage > DeletePantryStage;
@@ -777,8 +816,6 @@ public class OnboardingTutorial : MonoBehaviour
         return -1;
     }
 
-    bool firstDayFriesReviewed;
-    bool firstDayShakeReviewed;
     public int MilestoneOneIntroProgressForSave => milestoneOneIntroProgress;
 
     public void RestoreCheckpoint(bool complete, int savedStep, bool savedOrderServed = false,
@@ -795,7 +832,8 @@ public class OnboardingTutorial : MonoBehaviour
         PantryPracticeState savedPantryPractice = null, bool savedWorkerLessonDone = false,
         bool savedWorkerLessonHireReviewed = false, ProductionFlowPlan savedWorkerLessonFlow = null,
         bool savedMilestoneTwoPlanningReviewed = false, bool savedSupplyLessonPlanningReviewed = false,
-        bool savedSupplyLessonDeliveryArrived = false, bool savedOptimizationLessonDone = false)
+        bool savedSupplyLessonDeliveryArrived = false, bool savedOptimizationLessonDone = false,
+        int savedLayoutMovedStationMask = 0)
     {
         PlayerPrefs.SetInt(PrefsCompleteKey, complete ? 1 : 0);
         // Save restore replaces scene-authored stations with checkpoint objects.
@@ -832,7 +870,10 @@ public class OnboardingTutorial : MonoBehaviour
         inheritedKitchenPrepared = preserveKitchen;
         inheritedBaselineRate = savedBaselineRate;
         inheritedTargetRate = complete ? savedTargetRate : 5f;
-        inheritedStationMoved = savedStationMoved;
+        layoutMovedStationMask = savedLayoutMovedStationMask & LayoutAllStationsMovedMask;
+        if (savedStationMoved && layoutMovedStationMask == 0)
+            layoutMovedStationMask = LayoutAllStationsMovedMask;
+        inheritedStationMoved = layoutMovedStationMask == LayoutAllStationsMovedMask;
         milestoneOneBottleneckLessonDone = savedMilestoneOneBottleneckLessonDone;
         milestoneTwoPlanningReviewed = savedMilestoneTwoPlanningReviewed;
         prioritizeDebugMilestoneLesson = false;
@@ -883,6 +924,8 @@ public class OnboardingTutorial : MonoBehaviour
         customerJourneyFinalMessageDisplayed = false;
         customerJourneyActionMessageActive = false;
         customerJourneyMessageHoldUntil = 0f;
+        ClearTutorialCustomerPatienceTip();
+        tutorialPatienceTipShown = false;
         GameTimeManager.Instance?.ReleaseExternalPause(CustomerJourneyPauseSource);
         if (complete)
         {
@@ -972,6 +1015,12 @@ public class OnboardingTutorial : MonoBehaviour
     float nextFeatureLockRefresh;
     bool tutorialFeatureLocksApplied;
     readonly List<GameObject> starterKitchen = new List<GameObject>();
+    readonly List<GameObject> tutorialPlacementTileMarkers = new List<GameObject>();
+    readonly List<Vector3> tutorialPlacementInteractionPositions = new List<Vector3>();
+    GameObject tutorialPlacementTileMarkerRoot;
+    MaterialPropertyBlock tutorialPlacementTilePropertyBlock;
+    static readonly Color TutorialPlacementTileColor = new Color32(255, 202, 48, 255);
+    Vector3 layoutRecommendedMovePosition;
 
     GameObject canvasRoot;
     GameObject gusPanel;
@@ -1005,6 +1054,8 @@ public class OnboardingTutorial : MonoBehaviour
     RectTransform fastForwardHelpCardRect;
     RectTransform fastForwardHelpArrow;
     RectTransform fastForwardRateHelpArrow;
+    GameObject fastForwardRecommendationCard;
+    RectTransform fastForwardRecommendationCardRect;
     GameTimeUI cachedTutorialTimeControls;
     readonly Vector3[] fastForwardButtonCorners = new Vector3[4];
     readonly Vector3[] fastForwardRateButtonCorners = new Vector3[4];
@@ -1076,6 +1127,7 @@ public class OnboardingTutorial : MonoBehaviour
         public bool requireResearch;
         public bool openRecipes;
         public bool requireRecipeScreen;
+        public bool requireShakeFlow;
         public bool openAnalytics;
         public bool requireAnalyticsScreen;
         public bool requireMenuScreen;
@@ -1118,6 +1170,7 @@ public class OnboardingTutorial : MonoBehaviour
             bool requireResearch = false,
             bool openRecipes = false,
             bool requireRecipeScreen = false,
+            bool requireShakeFlow = false,
             bool openAnalytics = false,
             bool requireAnalyticsScreen = false,
             bool requireMenuScreen = false,
@@ -1164,6 +1217,7 @@ public class OnboardingTutorial : MonoBehaviour
             this.requireResearch = requireResearch;
             this.openRecipes = openRecipes;
             this.requireRecipeScreen = requireRecipeScreen;
+            this.requireShakeFlow = requireShakeFlow;
             this.openAnalytics = openAnalytics;
             this.requireAnalyticsScreen = requireAnalyticsScreen;
             this.requireMenuScreen = requireMenuScreen;
@@ -1198,8 +1252,8 @@ public class OnboardingTutorial : MonoBehaviour
             "Run the kitchen for three minutes. Fifteen customers will arrive. The baseline ends when all 15 visits are resolved, either served or lost to waiting.",
             "Improve Line", Highlight.None, liveCustomer: true, requirePickupDelivery: true,
             requireFastForwardControl: true),
-        new Step("Improve the burger line",
-            "Open <b>Kitchen → Stations</b> and move a station to improve the layout. Then test the new line with customers.",
+        new Step("Improve the facility layout",
+            "Placing stations closer reduces travel time, increasing throughput.",
             "Test Layout", Highlight.None, requireOptimizedLayout: true),
         new Step("Identify a bottleneck",
             "It is noon. Open <b>Kitchen</b>, choose <b>Workers</b>, and select a production station. Read its Working, Blocked, Starved, and Idle percentages to see where time is going.",
@@ -1213,9 +1267,9 @@ public class OnboardingTutorial : MonoBehaviour
         new Step("Build a fries line",
             "Place a Pantry, then click the item previews to build and connect a complete fries line.",
             "Finish Line", Highlight.None, pauseSim: true),
-        new Step("Review fries and shakes",
-            "Open <b>Recipes</b> to see the ingredients and stations for fries and shakes.",
-            "Next", Highlight.None, pauseSim: true, requireRecipeScreen: true),
+        new Step("Build a shake line",
+            "Set up a <b>Milk</b> Freezer and <b>Empty Cup</b> Pantry, configure the <b>Shake Station</b>, then connect it to <b>Pickup</b>.",
+            "Next", Highlight.None, pauseSim: true, requireShakeFlow: true),
         new Step("Review the fries line",
             "Trace the two ingredient paths into the fryer and assembly station, then follow the finished fries to Pickup.",
             "Next", Highlight.None, pauseSim: true),
@@ -1226,7 +1280,7 @@ public class OnboardingTutorial : MonoBehaviour
             "Set the shared supplier rate on the Plan card. It is allocated automatically across the ingredients your recipes need.",
             "Next", Highlight.None, pauseSim: true),
         new Step("Hire a worker",
-            "In <b>Workers</b>, click <b>Hire Worker</b>. If you already have a worker to use, click <b>Next</b>.",
+            "Hire a worker to staff the fries flow. The hire cost is shown on the button.",
             "Next", Highlight.None, pauseSim: true, openWorkers: true),
         new Step("Assign a worker",
             "Click <b>Assign</b> on a worker's card, or drag the card onto your new flow's tab.",
@@ -1266,7 +1320,7 @@ public class OnboardingTutorial : MonoBehaviour
         "Before we switch to the new menu, let's send in a practice crowd for Hamburgers, Fries, and Shakes. Your shift starts when you're ready to open.",
         "I stocked potatoes, fry containers, milk, and cups. Let's add fries and shakes.",
         "Let's get fries moving. Place the first Pantry, then use the previews to build the rest of the line.",
-        "The recipe diagrams show what goes into each item and where it gets made.",
+        "Now build a shake line. Send milk and cups to the Shake Station, then route finished shakes to Pickup.",
         "Good. Follow both ingredient paths through the process and see where the fries end up.",
         "Check the tasks before you open, then set up the kitchen to serve the items on the plan.",
         "I've been keeping the kitchen stocked. From now on, you're in charge of the restaurant's inventory.",
@@ -1306,12 +1360,14 @@ public class OnboardingTutorial : MonoBehaviour
         ClearTutorialFeatureLocks();
         ClearTutorialCustomerFollow();
         StopFollowingSupplyDelivery();
+        HideTutorialPlacementTiles();
         ClearControlHighlights();
         ReleaseFlowLinkingVideo();
         DestroyTutorialFlowGuide();
         if (Instance == this)
             Instance = null;
         TutorialVoiceEvents.OnEvent -= OnGameEvent;
+        TutorialVoiceEvents.OnObjectEvent -= OnGameObjectEvent;
         if (GameTimeManager.Instance != null)
         {
             GameTimeManager.Instance.ReleaseExternalPause(PauseSource);
@@ -1322,6 +1378,7 @@ public class OnboardingTutorial : MonoBehaviour
     void Start()
     {
         TutorialVoiceEvents.OnEvent += OnGameEvent;
+        TutorialVoiceEvents.OnObjectEvent += OnGameObjectEvent;
         if (!IsComplete)
             pendingStart = true;
         Invoke(nameof(TryBeginIfNoTitle), 0.15f);
@@ -1443,6 +1500,7 @@ public class OnboardingTutorial : MonoBehaviour
         inheritedSetupWarningLogged = false;
         preserveLoadedKitchen = false;
         inheritedStationMoved = false;
+        layoutMovedStationMask = 0;
         observingImprovedLayout = false;
         milestoneOneIntroProgress = 0;
         supplyLessonDone = false;
@@ -1478,6 +1536,8 @@ public class OnboardingTutorial : MonoBehaviour
         customerJourneyFinalMessageDisplayed = false;
         customerJourneyActionMessageActive = false;
         customerJourneyMessageHoldUntil = 0f;
+        ClearTutorialCustomerPatienceTip();
+        tutorialPatienceTipShown = false;
         GameTimeManager.Instance?.ReleaseExternalPause(CustomerJourneyPauseSource);
         milestoneOneLessonActive = false;
         milestoneOneBottleneckLessonDone = false;
@@ -1532,13 +1592,6 @@ public class OnboardingTutorial : MonoBehaviour
             UpdateContextualCallout();
             return;
         }
-        if (eventId == TutorialVoiceEventId.StationRepositioned && running)
-        {
-            inheritedStationMoved = true;
-            nextInheritedForecastRefresh = 0f;
-            RefreshAdvanceGate();
-            return;
-        }
         if (running && baselinePracticeRunStarted && IsObservingPracticeRun
             && eventId == TutorialVoiceEventId.CustomerLeft)
         {
@@ -1583,6 +1636,88 @@ public class OnboardingTutorial : MonoBehaviour
             UpdateContextualCallout();
             return;
         }
+    }
+
+    void OnGameObjectEvent(string eventId, GameObject source)
+    {
+        if (!running || source == null || eventId != TutorialVoiceEventId.StationRepositioned
+            || stepIndex < 0 || stepIndex >= Steps.Length
+            || !Steps[stepIndex].requireOptimizedLayout || observingImprovedLayout)
+            return;
+
+        int movedBit = GetLayoutTutorialStationBit(source);
+        if (movedBit == 0 || (layoutMovedStationMask & movedBit) != 0
+            || !IsStationAtLayoutTutorialTarget(source))
+            return;
+
+        layoutMovedStationMask |= movedBit;
+
+        inheritedStationMoved = layoutMovedStationMask == LayoutAllStationsMovedMask;
+        nextInheritedForecastRefresh = 0f;
+        RefreshTutorialPlacementTileHighlights();
+        RefreshAdvanceGate();
+        GameSaveSlots.SaveActiveSlot();
+    }
+
+    static int GetLayoutTutorialStationBit(GameObject station)
+    {
+        if (station == null) return 0;
+        if (station.GetComponentInChildren<FreezerStation>(true) != null) return LayoutFreezerMovedBit;
+        if (station.GetComponentInChildren<GrillStation>(true) != null) return LayoutGrillMovedBit;
+        if (station.GetComponentInChildren<AssemblyStation>(true) != null) return LayoutAssemblyMovedBit;
+        return 0;
+    }
+
+    void RefreshLayoutTutorialMoveProgress()
+    {
+        if (!running || stepIndex < 0 || stepIndex >= Steps.Length
+            || !Steps[stepIndex].requireOptimizedLayout || observingImprovedLayout)
+            return;
+
+        // The station transform follows the cursor while it is being moved.
+        // Do not advance the tutorial just because that temporary preview
+        // passes over the recommended tile. The reposition event or the next
+        // refresh after the drag ends will record the committed location.
+        BuildPlacer placer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
+        if (placer != null && placer.IsDragging) return;
+
+        GridManager grid = GridManager.Instance;
+        if (grid == null) return;
+        bool changed = false;
+        changed |= TryMarkLayoutStationAtTarget<FreezerStation>(LayoutFreezerMovedBit, grid);
+        changed |= TryMarkLayoutStationAtTarget<GrillStation>(LayoutGrillMovedBit, grid);
+        changed |= TryMarkLayoutStationAtTarget<AssemblyStation>(LayoutAssemblyMovedBit, grid);
+        if (!changed) return;
+
+        inheritedStationMoved = layoutMovedStationMask == LayoutAllStationsMovedMask;
+        nextInheritedForecastRefresh = 0f;
+        RefreshAdvanceGate();
+        GameSaveSlots.SaveActiveSlot();
+    }
+
+    bool TryMarkLayoutStationAtTarget<T>(int movedBit, GridManager grid) where T : Component
+    {
+        if ((layoutMovedStationMask & movedBit) != 0) return false;
+        GameObject station = GetPlacedTutorialStationRoot(FindTutorialPlacedStation<T>());
+        if (!IsStationAtLayoutTutorialTarget(station, grid)) return false;
+        layoutMovedStationMask |= movedBit;
+        return true;
+    }
+
+    bool IsStationAtLayoutTutorialTarget(GameObject station)
+    {
+        return IsStationAtLayoutTutorialTarget(station, GridManager.Instance);
+    }
+
+    bool IsStationAtLayoutTutorialTarget(GameObject station, GridManager grid)
+    {
+        if (station == null || grid == null
+            || !TryGetLayoutTutorialTargetCell(station, grid,
+                out int targetX, out int targetY, out int sizeX, out int sizeY)
+            || !grid.TryGetFootprintOriginFromCenter(station.transform.position,
+                sizeX, sizeY, out int currentX, out int currentY))
+            return false;
+        return currentX == targetX && currentY == targetY;
     }
 
     void OnBack()
@@ -1814,6 +1949,24 @@ public class OnboardingTutorial : MonoBehaviour
 
         if (IsMilestoneOneIntro)
         {
+            if (IsFriesLineTutorial && !workerLessonDone)
+            {
+                workerLessonFlow = FindFriesTutorialFlow();
+                if (workerLessonFlow == null)
+                {
+                    Sfx.Play(SfxId.UiError);
+                    SetTutorialBodyText("The fries line is not in a worker flow yet. Check that its stations are connected, then click <b>Finish Line</b> again.");
+                    RefreshAdvanceGate();
+                    return;
+                }
+
+                milestoneOneIntroProgress = stepIndex + 1;
+                workerLessonHireReviewed = false;
+                BeginMilestoneLesson(HireWorkerStep);
+                GameSaveSlots.SaveActiveSlot();
+                return;
+            }
+
             milestoneOneIntroProgress = stepIndex + 1;
             if (stepIndex == MilestoneOneObjectivesStep)
             {
@@ -1849,6 +2002,10 @@ public class OnboardingTutorial : MonoBehaviour
     void ShowStep()
     {
         if (stepIndex < 0 || stepIndex >= Steps.Length) return;
+        baselineProcessArrowDismissed = false;
+        fastForwardArrowDismissed = false;
+        fastForwardRateArrowDismissed = false;
+        ClearTutorialCustomerPatienceTip();
         var step = Steps[stepIndex];
         if (!step.requireCustomerJourney)
         {
@@ -2364,6 +2521,7 @@ public class OnboardingTutorial : MonoBehaviour
     void UpdateContextualCallout()
     {
         if (canvasRoot == null || panel == null) return;
+        bool patienceTipActive = UpdateTutorialCustomerPatienceTip();
         if (running)
         {
             Step activeStep = Steps[stepIndex];
@@ -2392,8 +2550,7 @@ public class OnboardingTutorial : MonoBehaviour
             || IsMilestoneTwoLesson && AnalyticsPopupUI.IsOpen);
         bool stationaryRecipeTutorial = running && Steps[stepIndex].requireRecipes;
         bool timeControlTutorial = running && Steps[stepIndex].requireTimeControlInteractions;
-        float desiredPanelWidth = IsFirstDayRecipeReview && IngredientsOrderUI.IsRecipeOverlayOpen ? 400f
-            : recipePickerPanel != null ? 420f
+        float desiredPanelWidth = recipePickerPanel != null ? 420f
             : objectivesPanelRect != null ? 460f
             : analyticsTutorial ? 440f : 560f;
         if (Mathf.Abs(panelRect.sizeDelta.x - desiredPanelWidth) > 1f)
@@ -2582,7 +2739,7 @@ public class OnboardingTutorial : MonoBehaviour
         // time-control lessons keep their active UI target and arrow.
         bool observingLiveCustomer = running && Steps[stepIndex].liveCustomer
             && !Steps[stepIndex].requireShiftStarted
-            && !Steps[stepIndex].requireTimeControlInteractions;
+            && !Steps[stepIndex].requireTimeControlInteractions && !patienceTipActive;
         if (observingLiveCustomer)
         {
             hasTarget = false;
@@ -2647,7 +2804,7 @@ public class OnboardingTutorial : MonoBehaviour
                 ? MissionListUI.Instance
                 : FindFirstObjectByType<MissionListUI>(FindObjectsInactive.Include);
             Button objectivesButton = objectives != null ? objectives.TutorialObjectivesButton : null;
-            bool dockLeft = fixedImproveLineCard || (IsMilestoneOneIntro && objectivesTutorial != null);
+            bool dockLeft = IsMilestoneOneIntro && objectivesTutorial != null;
             Button dockButton = dockLeft
                 ? FindFirstObjectByType<MainHudTabs>(FindObjectsInactive.Include)?.KitchenButton
                 : objectivesButton;
@@ -2659,9 +2816,12 @@ public class OnboardingTutorial : MonoBehaviour
                 (dockLeft ? -1f : 1f) * (rootWidth * 0.5f - panelWidth * 0.5f - 20f),
                 cardY);
         }
+        if (patienceTipActive)
+            panelPosition = new Vector2(rootWidth * 0.5f - panelWidth * 0.5f - 24f, 0f);
         PositionGusDialogue(rootRect, rootWidth, rootHeight);
-        panelPosition = AvoidOpenPanelOverlap(rootRect, panelPosition, panelWidth,
-            panelHeight, rootWidth, rootHeight);
+        if (!fixedImproveLineCard && !patienceTipActive)
+            panelPosition = AvoidOpenPanelOverlap(rootRect, panelPosition, panelWidth,
+                panelHeight, rootWidth, rootHeight);
         // Apply screen bounds after every contextual adjustment, including bottom-row targets.
         float calloutScreenMargin = running && stepIndex == 5 && tutorialUnlockContinuePending ? 10f : 18f;
         panelPosition.x = Mathf.Clamp(panelPosition.x,
@@ -2706,11 +2866,95 @@ public class OnboardingTutorial : MonoBehaviour
         }
 
         bool customTimeControlArrows = running && stepIndex >= 0 && stepIndex < Steps.Length
-            && IsBaselinePracticeStep(Steps[stepIndex]) && !BaselinePracticeRunComplete;
+            && IsBaselinePracticeStep(Steps[stepIndex]) && !BaselinePracticeRunComplete
+            && !patienceTipActive;
+        if (patienceTipActive)
+        {
+            PositionCalloutArrow(Vector2.zero, default, false);
+            return;
+        }
+        Vector2 processCenter = default;
+        Rect processBounds = default;
+        bool pointAtBaselineProcess = running && stepIndex == 2 && baselinePracticeRunStarted
+            && !BaselinePracticeRunComplete && !patienceTipActive && !baselineProcessArrowDismissed
+            && TryGetGusDialogueWordBounds(rootRect, "process", out processCenter,
+                out processBounds);
+        if (pointAtBaselineProcess)
+        {
+            PositionCalloutArrow(processCenter, processBounds, true,
+                placeArrowBelowOverride: false, pointerSizeOverride: 56f);
+            return;
+        }
         bool pointDownAtLayoutStation = fixedImproveLineCard && calloutTarget == null
             && highlightTarget != null;
         PositionCalloutArrow(targetPosition, targetBounds, hasTarget && !customTimeControlArrows,
             pointDownAtLayoutStation ? false : (bool?)null);
+    }
+
+    bool TryGetGusDialogueWordBounds(RectTransform rootRect, string targetWord,
+        out Vector2 center, out Rect bounds)
+    {
+        center = default;
+        bounds = default;
+        if (rootRect == null || gusDialogueText == null || !gusDialogueText.gameObject.activeInHierarchy
+            || string.IsNullOrEmpty(targetWord))
+            return false;
+
+        gusDialogueText.ForceMeshUpdate();
+        TMP_TextInfo textInfo = gusDialogueText.textInfo;
+        int wordLength = targetWord.Length;
+        int wordStart = -1;
+        for (int start = 0; start <= textInfo.characterCount - wordLength; start++)
+        {
+            bool matches = true;
+            for (int offset = 0; offset < wordLength; offset++)
+            {
+                char actual = char.ToLowerInvariant(textInfo.characterInfo[start + offset].character);
+                if (actual != char.ToLowerInvariant(targetWord[offset]))
+                {
+                    matches = false;
+                    break;
+                }
+            }
+
+            if (!matches) continue;
+            wordStart = start;
+            break;
+        }
+
+        if (wordStart < 0 || gusDialogueText.maxVisibleCharacters < wordStart + wordLength)
+            return false;
+
+        Vector3 min = new Vector3(float.PositiveInfinity, float.PositiveInfinity, 0f);
+        Vector3 max = new Vector3(float.NegativeInfinity, float.NegativeInfinity, 0f);
+        for (int i = wordStart; i < wordStart + wordLength; i++)
+        {
+            TMP_CharacterInfo character = textInfo.characterInfo[i];
+            if (!character.isVisible) continue;
+            min = Vector3.Min(min, character.bottomLeft);
+            max = Vector3.Max(max, character.topRight);
+        }
+
+        if (float.IsInfinity(min.x) || float.IsInfinity(min.y))
+            return false;
+
+        Canvas textCanvas = gusDialogueText.GetComponentInParent<Canvas>();
+        Camera textCamera = textCanvas != null && textCanvas.renderMode != RenderMode.ScreenSpaceOverlay
+            ? textCanvas.worldCamera : null;
+        Vector3 worldBottomLeft = gusDialogueText.transform.TransformPoint(min);
+        Vector3 worldTopRight = gusDialogueText.transform.TransformPoint(max);
+        Vector2 screenBottomLeft = RectTransformUtility.WorldToScreenPoint(textCamera, worldBottomLeft);
+        Vector2 screenTopRight = RectTransformUtility.WorldToScreenPoint(textCamera, worldTopRight);
+        if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(rootRect, screenBottomLeft,
+                null, out Vector2 localBottomLeft)
+            || !RectTransformUtility.ScreenPointToLocalPointInRectangle(rootRect, screenTopRight,
+                null, out Vector2 localTopRight))
+            return false;
+
+        bounds = Rect.MinMaxRect(localBottomLeft.x, localBottomLeft.y,
+            localTopRight.x, localTopRight.y);
+        center = bounds.center;
+        return true;
     }
 
     void PositionGusDialogue(RectTransform rootRect, float rootWidth, float rootHeight)
@@ -2920,8 +3164,57 @@ public class OnboardingTutorial : MonoBehaviour
         }
     }
 
+    void ShowTutorialCustomerPatienceTip(CustomerAI customer)
+    {
+        if (!running || !baselinePracticeRunStarted || !IsObservingPracticeRun
+            || tutorialPatienceTipShown || customer == null || customer.patienceMeter == null)
+            return;
+
+        tutorialPatienceTipShown = true;
+        UpdateTutorialCustomerPatienceTip();
+    }
+
+    bool UpdateTutorialCustomerPatienceTip()
+    {
+        if (!tutorialPatienceTipShown || !running || !IsObservingPracticeRun
+            || BaselinePracticeRunComplete)
+        {
+            ClearTutorialCustomerPatienceTip();
+            return false;
+        }
+
+        if (tutorialPatienceTipTitle != null)
+            tutorialPatienceTipTitle.text = "CUSTOMER PATIENCE";
+        if (tutorialPatienceTipBody != null)
+            tutorialPatienceTipBody.text = "The circle above customers head is there patience, don't let it run out or they will leave!";
+        if (tutorialPatienceTipCardRect != null && canvasRoot != null)
+        {
+            RectTransform rootRect = canvasRoot.transform as RectTransform;
+            float cardWidth = tutorialPatienceTipCardRect.rect.width > 1f
+                ? tutorialPatienceTipCardRect.rect.width : tutorialPatienceTipCardRect.sizeDelta.x;
+            float cardHeight = tutorialPatienceTipCardRect.rect.height > 1f
+                ? tutorialPatienceTipCardRect.rect.height : tutorialPatienceTipCardRect.sizeDelta.y;
+            float x = rootRect.rect.xMax - cardWidth * 0.5f - 24f;
+            float y = 0f;
+            x = Mathf.Clamp(x, rootRect.rect.xMin + cardWidth * 0.5f + 18f,
+                rootRect.rect.xMax - cardWidth * 0.5f - 18f);
+            y = Mathf.Clamp(y, rootRect.rect.yMin + cardHeight * 0.5f + 18f,
+                rootRect.rect.yMax - cardHeight * 0.5f - 18f);
+            tutorialPatienceTipCardRect.anchoredPosition = new Vector2(x, y);
+        }
+        if (tutorialPatienceTipCard != null && !tutorialPatienceTipCard.activeSelf)
+            tutorialPatienceTipCard.SetActive(true);
+        return true;
+    }
+
+    void ClearTutorialCustomerPatienceTip()
+    {
+        if (tutorialPatienceTipCard != null && tutorialPatienceTipCard.activeSelf)
+            tutorialPatienceTipCard.SetActive(false);
+    }
+
     void PositionCalloutArrow(Vector2 targetPosition, Rect targetBounds, bool visible,
-        bool? placeArrowBelowOverride = null)
+        bool? placeArrowBelowOverride = null, float pointerSizeOverride = 0f)
     {
         if (calloutArrow == null) return;
         if (!visible)
@@ -2953,7 +3246,8 @@ public class OnboardingTutorial : MonoBehaviour
         bool placementHintTarget = calloutTarget != null
             && calloutTarget.name == "InstructionPanel"
             && calloutTarget.GetComponentInParent<BuildStationActionBar>(true) != null;
-        float pointerSize = placementHintTarget ? 52f : 80f;
+        float pointerSize = pointerSizeOverride > 0f
+            ? pointerSizeOverride : placementHintTarget ? 52f : 80f;
         const float pointerTipNormalizedOffset = 20f / 64f;
         const float pointerBaseAngle = 135f;
         float angle = Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg - pointerBaseAngle;
@@ -3001,7 +3295,7 @@ public class OnboardingTutorial : MonoBehaviour
             nextButton.gameObject.SetActive(ready);
         bool canOpenRecipes = !ready && stepIndex >= 0 && stepIndex < Steps.Length
             && Steps[stepIndex].requireRecipeScreen
-            && (!IsFirstDayRecipeReview || !IngredientsOrderUI.IsRecipeOverlayOpen);
+            && !IngredientsOrderUI.IsRecipeOverlayOpen;
         bool canOpenObjectives = !ready && stepIndex >= 0 && stepIndex < Steps.Length
             && Steps[stepIndex].requireObjectivesScreen && !objectivesScreenOpened;
         bool canOpenBusiness = !ready && stepIndex >= 0 && stepIndex < Steps.Length
@@ -3033,6 +3327,11 @@ public class OnboardingTutorial : MonoBehaviour
 
     string LockedLabel(Step step)
     {
+        if (IsWorkerLesson && stepIndex == HireWorkerStep && !workerLessonHireReviewed)
+            return "Hire a worker";
+        if (IsWorkerLesson && stepIndex == AssignWorkerStep
+            && workerLessonFlow?.workers?.Exists(worker => worker != null) != true)
+            return "Assign a worker to fries";
         if (IsFriesLineTutorial)
         {
             if (friesLinePlacementPending) return "Place Station";
@@ -3091,8 +3390,8 @@ public class OnboardingTutorial : MonoBehaviour
         if (step.requireStationChecklist && !TutorialChecklistStationsPlaced())
             return "Place the seven stations";
         if (step.requireResearch) return "Research all three foundations";
-        if (IsFirstDayRecipeReview && IngredientsOrderUI.IsRecipeOverlayOpen)
-            return firstDayShakeReviewed ? "Close Recipes" : firstDayFriesReviewed ? "Review Shake" : "Review Fries";
+        if (step.requireShakeFlow && !IsShakeProductionLineConfigured())
+            return "Set up the Shake flow";
         if (step.requireRecipeScreen) return "Open Recipes";
         if (step.requireAnalyticsScreen) return "Click Analytics";
         if (step.requireMenuScreen && !menuScreenOpened) return "Open Menu";
@@ -3163,6 +3462,59 @@ public class OnboardingTutorial : MonoBehaviour
         return config != null && config.burgerBase != null && config.IsItemEnabled(config.burgerBase);
     }
 
+    static bool IsShakeProductionLineConfigured()
+    {
+        ProductionManager production = ProductionManager.Instance;
+        CustomerOrderConfig config = production != null ? production.orderConfig : null;
+        AssemblyRecipeDefinition recipe = config != null && config.drinkItem != null
+            ? config.GetAssemblyRecipe(config.drinkItem) : null;
+        if (production == null || config == null || recipe == null
+            || recipe.processedInput == null || recipe.pantryInput == null
+            || production.productionFlows == null)
+            return false;
+
+        foreach (ProductionFlowPlan flow in production.productionFlows)
+        {
+            if (flow == null) continue;
+            if (!flow.graphInitialized)
+                flow.EnsureLegacyConnections();
+            if (flow.connections == null || flow.stations == null) continue;
+
+            foreach (GameObject station in flow.stations)
+            {
+                if (!IsPlacedFlowStation<ShakeStation>(station)) continue;
+                ShakeStation shake = station.GetComponent<ShakeStation>();
+                if (shake == null || shake.GetSelectedRecipe()?.output != config.drinkItem) continue;
+
+                bool milkConnected = false;
+                bool cupConnected = false;
+                bool pickupConnected = false;
+                foreach (ProductionFlowConnection connection in flow.connections)
+                {
+                    if (connection == null || connection.from == null || connection.to == null) continue;
+                    if (connection.to == station)
+                    {
+                        FreezerStation freezer = connection.from.GetComponent<FreezerStation>();
+                        if (freezer != null && freezer.CanSupply(recipe.processedInput))
+                            milkConnected = true;
+
+                        PantryStation pantry = connection.from.GetComponent<PantryStation>();
+                        if (pantry != null && pantry.CanDispense(recipe.pantryInput))
+                            cupConnected = true;
+                    }
+                    if (connection.from == station
+                        && IsPlacedFlowStation<HeatLampStation>(connection.to))
+                        pickupConnected = true;
+                }
+
+                if (milkConnected && cupConnected && pickupConnected)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
     static Register FindTutorialRegister()
     {
         Register[] registers = FindObjectsByType<Register>(
@@ -3181,6 +3533,9 @@ public class OnboardingTutorial : MonoBehaviour
         if (stepIndex < 0 || stepIndex >= Steps.Length) return true;
         var step = Steps[stepIndex];
         if (IsFriesLineTutorial && friesLineTutorialStage < 7) return false;
+        if (IsWorkerLesson && stepIndex == HireWorkerStep && !workerLessonHireReviewed) return false;
+        if (IsWorkerLesson && stepIndex == AssignWorkerStep
+            && workerLessonFlow?.workers?.Exists(worker => worker != null) != true) return false;
         if (IsOptimizationLesson && !OptimizationRequirementMet()) return false;
         if (IsMilestoneTwoLesson && !MilestoneTwoRequirementMet()) return false;
         if (step.requireGlossaryTermClick && !glossaryTermClicked) return false;
@@ -3195,12 +3550,8 @@ public class OnboardingTutorial : MonoBehaviour
         }
         if (step.requireIngredients && !HasTutorialIngredients()) return false;
         if (step.requireResearch && (!researchScreenOpened || !IsTutorialResearchComplete())) return false;
-        if (IsFirstDayRecipeReview)
-        {
-            if (!firstDayFriesReviewed || !firstDayShakeReviewed || IngredientsOrderUI.IsRecipeOverlayOpen)
-                return false;
-        }
-        else if (step.requireRecipeScreen && !recipeScreenOpened) return false;
+        if (step.requireShakeFlow && !IsShakeProductionLineConfigured()) return false;
+        if (step.requireRecipeScreen && !recipeScreenOpened) return false;
         if (step.requireAnalyticsScreen
             && (!analyticsScreenOpened || !analyticsScreenClosed
                 || analyticsTutorialStage < AnalyticsTourCloseStage)) return false;
@@ -3370,7 +3721,6 @@ public class OnboardingTutorial : MonoBehaviour
         for (int i = 0; i < rateCount; i++)
         {
             float rate = GetTutorialFastForwardRate(clock, i);
-            if (rate > 3f) continue;
             bool visited = (tutorialFastForwardRateMask & (1 << i)) != 0;
             text += "\n" + TimeControlChecklistLine(rate.ToString("0.##") + "x", "fast-forward rate", visited);
         }
@@ -3387,7 +3737,7 @@ public class OnboardingTutorial : MonoBehaviour
         if (!tutorialFastForwardControlUsed)
             return "<b>Fast Forward</b> speeds through the shift so you can observe the process sooner. Click Fast Forward.";
         if (!AllTutorialFastForwardRatesVisited())
-            return "Fast-forward is running. Try each multiplier up to 3x; you do not need to test the higher speeds.";
+            return "Switch between <b>2x</b> and <b>10x</b>. Each rate applies as soon as you select it.";
         if (!orderServed)
             return "Controls checked. Let Fast Forward run until the customer collects the burger.";
         return "Controls checked and the customer collected the burger. Moving on to Analytics.";
@@ -3397,7 +3747,7 @@ public class OnboardingTutorial : MonoBehaviour
     {
         if (index < 0 || index >= 30) return;
         GameTimeManager clock = GameTimeManager.Instance;
-        if (clock == null || GetTutorialFastForwardRate(clock, index) > 3f) return;
+        if (clock == null) return;
         tutorialFastForwardRateMask |= 1 << index;
         RefreshTimeControlChecklist();
     }
@@ -3415,8 +3765,7 @@ public class OnboardingTutorial : MonoBehaviour
         int rateCount = clock != null ? Mathf.Min(clock.FastForwardRateCount, 30) : 0;
         int requiredMask = 0;
         for (int i = 0; i < rateCount; i++)
-            if (GetTutorialFastForwardRate(clock, i) <= 3f)
-                requiredMask |= 1 << i;
+            requiredMask |= 1 << i;
         return (tutorialFastForwardRateMask & requiredMask) == requiredMask;
     }
 
@@ -3633,6 +3982,33 @@ public class OnboardingTutorial : MonoBehaviour
         else if (Instance.stepIndex >= 0 && Instance.stepIndex < Steps.Length
             && Steps[Instance.stepIndex].requireFlow && IsBurgerTutorialFlow(flow))
             Instance.flowCreateCompleted = true;
+    }
+
+    ProductionFlowPlan FindFriesTutorialFlow()
+    {
+        ProductionManager production = ProductionManager.Instance;
+        if (production?.productionFlows == null || friesLineAssembler == null) return null;
+
+        GameObject station = friesLineAssembler.gameObject;
+        GameObject placedRoot = friesLineAssembler.GetComponentInParent<PlacedBuildItem>()?.gameObject;
+        foreach (ProductionFlowPlan flow in production.productionFlows)
+        {
+            if (flow == null) continue;
+            flow.EnsureLegacyConnections();
+            if (flow.stations != null && (flow.stations.Contains(station)
+                || placedRoot != null && flow.stations.Contains(placedRoot)))
+                return flow;
+
+            if (flow.connections == null) continue;
+            foreach (ProductionFlowConnection connection in flow.connections)
+            {
+                if (connection == null) continue;
+                if (connection.from == station || connection.to == station
+                    || placedRoot != null && (connection.from == placedRoot || connection.to == placedRoot))
+                    return flow;
+            }
+        }
+        return null;
     }
 
     internal static void NotifyWorkerHired()
@@ -4104,6 +4480,7 @@ public class OnboardingTutorial : MonoBehaviour
         inheritedTargetRate = 5f;
         inheritedCurrentRate = inheritedBaselineRate;
         inheritedStationMoved = false;
+        layoutMovedStationMask = 0;
         inheritedKitchenPrepared = true;
         nextInheritedForecastRefresh = 0f;
         if (placer != null) placer.EnsureCustomerEntrance();
@@ -4892,20 +5269,20 @@ public class OnboardingTutorial : MonoBehaviour
         if (friesLinePlacementPending)
         {
             text = friesLinePendingStage == 6
-                ? "Place the Pickup Station on an open counter slot."
-                : "Place the recommended station on a clear floor tile. It will join the fries flow automatically.";
+                ? "Place Pickup on an open counter slot."
+                : "Place the station near the fries line. It will connect automatically.";
         }
         else
         {
             text = friesLineTutorialStage switch
             {
-                0 => "Place a <b>Pantry</b>. This will supply potatoes to the fries line.",
+                0 => "Place a <b>Pantry</b> to supply potatoes to the fries line.",
                 1 => "Click the Pantry, choose <b>Potatoes</b>, then use its potato preview to start the line.",
-                2 => "Click the Pantry's <b>Potatoes</b> preview to place the Cutting Station.",
-                3 => "Click the Cutting Station's <b>Potato Slices</b> preview to place the Fryer.",
-                4 => "Click the Fryer's <b>Cooked Potato Slices</b> preview to place the Fries Assembly Station.",
-                5 => "Click the Assembly Station's <b>Fry Container</b> input preview to place its Pantry.",
-                6 => "Click the Assembly Station's <b>Fries</b> output preview to place Pickup.",
+                2 => "Click the Pantry's <b>Potatoes</b> preview, then place the Cutter near the line.",
+                3 => "Click <b>Potato Slices</b>, then place the Fryer near the line.",
+                4 => "Click <b>Cooked Potato Slices</b>, then place Assembly near the line.",
+                5 => "Click the <b>Fry Container</b> input, then place its Pantry near Assembly.",
+                6 => "Click <b>Fries</b>, then place Pickup on an open counter slot.",
                 _ => "The potatoes and fry containers now flow through production to Pickup. Click <b>Finish Line</b>."
             };
         }
@@ -4920,7 +5297,8 @@ public class OnboardingTutorial : MonoBehaviour
         {
             BuildStationActionBar actionBar = FindFirstObjectByType<BuildStationActionBar>(
                 FindObjectsInactive.Include);
-            FocusTutorialControl(actionBar != null ? actionBar.PlacementInstructionTarget : null);
+            HighlightPlacementInstructionWithoutArrow(
+                actionBar != null ? actionBar.PlacementInstructionTarget : null);
             return;
         }
 
@@ -5093,27 +5471,23 @@ public class OnboardingTutorial : MonoBehaviour
             return;
         }
 
-        InventoryUI inventory = FindFirstObjectByType<InventoryUI>(FindObjectsInactive.Include);
-        if (inventory == null || !inventory.IsPanelOpen)
+        GameObject moveTarget = FindLayoutTutorialMoveTarget();
+
+        if (!MainHudTabs.IsKitchenWorkspaceOpen)
         {
             ClearHighlight();
             HighlightHudButton("InventoryTab", tabForNextOpen: 1);
-            MainHudTabs tabs = FindFirstObjectByType<MainHudTabs>(FindObjectsInactive.Include);
-            Button stationsTab = tabs != null ? tabs.WorkspaceTabButton(0) : null;
-            SetLayoutTutorialText(stationsTab != null && stationsTab.gameObject.activeInHierarchy
-                ? "Choose <b>Stations</b> to move a station."
-                : "Open <b>Kitchen</b> to find the <b>Stations</b> tab.");
+            SetLayoutTutorialText("Open <b>Kitchen</b>, select a station model, then click <b>Move</b>. You can do this from any Kitchen tab.");
             return;
         }
 
         BuildPlacer placer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
         if (placer == null)
         {
-            SetLayoutTutorialText("Select a station, click <b>Move</b>, then place it on an open tile.");
+            SetLayoutTutorialText("Select a station model, click <b>Move</b>, then place it on an open tile. The Kitchen tab does not matter.");
             return;
         }
 
-        GameObject moveTarget = FindLayoutTutorialMoveTarget();
         bool targetSelected = false;
         for (int i = 0; moveTarget != null && i < placer.SelectedObjects.Count; i++)
             if (placer.SelectedObjects[i] == moveTarget)
@@ -5126,16 +5500,15 @@ public class OnboardingTutorial : MonoBehaviour
 
         if (!inheritedStationMoved && placer.IsDragging)
         {
-            SetLayoutTutorialText("Left-click to place. Right-drag to rotate the camera. Esc cancels the move.");
-            ClearHighlight();
-            if (actionBar != null && actionBar.PlacementInstructionTarget != null)
-                FocusTutorialControl(actionBar.PlacementInstructionTarget);
+            SetLayoutTutorialText($"Place the {GetLayoutTutorialStationName(moveTarget)} on the highlighted tiles.");
+            HighlightPlacementInstructionWithoutArrow(
+                actionBar != null ? actionBar.PlacementInstructionTarget : null);
             return;
         }
 
         if (!inheritedStationMoved && targetSelected)
         {
-            SetLayoutTutorialText("Click <b>Move</b>, then choose an open tile.");
+            SetLayoutTutorialText($"Move the {GetLayoutTutorialStationName(moveTarget)} onto the highlighted tiles.");
             ClearHighlight();
             if (actionBar != null && actionBar.MoveButton != null)
                 FocusTutorialControl(actionBar.MoveButton);
@@ -5147,12 +5520,14 @@ public class OnboardingTutorial : MonoBehaviour
             ClearHighlight();
             Transform stationTarget = moveTarget != null ? moveTarget.transform : null;
             SetLayoutTutorialText(stationTarget != null
-                ? "Select the highlighted station, then click <b>Move</b>."
-                : "Select a station and click <b>Move</b>.");
+                ? $"Select the highlighted {GetLayoutTutorialStationName(moveTarget)}, click <b>Move</b>, then place it on the highlighted tiles."
+                : "Find the Freezer, Grill, and Assembly Station in the kitchen.");
             if (stationTarget != null)
             {
-                Highlight kind = moveTarget.GetComponentInChildren<AssemblyStation>(true) != null
-                    ? Highlight.Assembly : Highlight.Grill;
+                Highlight kind = moveTarget.GetComponentInChildren<FreezerStation>(true) != null
+                    ? Highlight.Freezer
+                    : moveTarget.GetComponentInChildren<AssemblyStation>(true) != null
+                        ? Highlight.Assembly : Highlight.Grill;
                 UpdateHighlight(kind);
                 calloutTarget = null;
             }
@@ -5185,60 +5560,505 @@ public class OnboardingTutorial : MonoBehaviour
             ApplyPause(true);
     }
 
-    void RefreshFirstDayRecipeReview()
-    {
-        ClearHighlight();
-        if (!IngredientsOrderUI.IsRecipeOverlayOpen)
-        {
-            if (firstDayShakeReviewed)
-                SetTutorialBodyText("Build the two routes in <b>Workers</b>. Fries and shakes are already on this milestone's menu.");
-            else
-            {
-                SetTutorialBodyText("Open <b>Recipes</b> to see the ingredients and stations.");
-                HighlightHudButton("RecipesButton");
-            }
-            return;
-        }
-
-        IngredientsOrderUI recipes = FindFirstObjectByType<IngredientsOrderUI>(FindObjectsInactive.Include);
-        if (recipes == null) return;
-        if (firstDayShakeReviewed)
-        {
-            SetTutorialBodyText("Close <b>Recipes</b> to return to the kitchen.");
-            FocusTutorialControl(recipes.TutorialRecipeCloseButton);
-            return;
-        }
-
-        CustomerOrderConfig menu = ProductionManager.Instance?.orderConfig;
-        int tab = firstDayFriesReviewed ? 2 : 1;
-        string name = firstDayFriesReviewed ? "Shake" : "Fries";
-        if (recipes.TutorialActiveRecipeTab != tab)
-        {
-            SetTutorialBodyText(firstDayFriesReviewed ? "Select the <b>Shakes</b> tab." : "Select the <b>Fries</b> tab.");
-            FocusTutorialControl(recipes.GetTutorialRecipeTab(tab));
-        }
-        else
-        {
-            SetTutorialBodyText("Open <b>" + name + "</b> to see its production flow.");
-            FocusTutorialControl(recipes.GetTutorialRecipeHeader(firstDayFriesReviewed ? menu?.drinkItem : menu?.friesItem));
-        }
-    }
-
     void SetLayoutTutorialText(string action)
     {
-        const string layoutGoal = "Place stations closer to increase output.";
+        const string layoutGoal = "Placing stations closer reduces travel time, increasing throughput.";
         SetTutorialBodyText(action + "\n\n" + layoutGoal);
     }
 
     GameObject FindLayoutTutorialMoveTarget()
     {
-        Component station = FindTutorialPlacedStation<AssemblyStation>();
-        PlacedBuildItem placed = station != null ? station.GetComponentInParent<PlacedBuildItem>() : null;
-        if (placed != null) return placed.gameObject;
+        if ((layoutMovedStationMask & LayoutFreezerMovedBit) == 0)
+            return GetPlacedTutorialStationRoot(FindTutorialPlacedStation<FreezerStation>());
+        if ((layoutMovedStationMask & LayoutGrillMovedBit) == 0)
+            return GetPlacedTutorialStationRoot(FindTutorialPlacedStation<GrillStation>());
+        if ((layoutMovedStationMask & LayoutAssemblyMovedBit) == 0)
+            return GetPlacedTutorialStationRoot(FindTutorialPlacedStation<AssemblyStation>());
+        return null;
+    }
 
-        station = FindTutorialPlacedStation<GrillStation>();
-        placed = station != null ? station.GetComponentInParent<PlacedBuildItem>() : null;
+    static GameObject GetPlacedTutorialStationRoot(Component station)
+    {
+        PlacedBuildItem placed = station != null
+            ? station.GetComponentInParent<PlacedBuildItem>() : null;
         return placed != null ? placed.gameObject : null;
+    }
+
+    static string GetLayoutTutorialStationName(GameObject station)
+    {
+        if (station == null) return "station";
+        if (station.GetComponentInChildren<FreezerStation>(true) != null) return "Freezer";
+        if (station.GetComponentInChildren<GrillStation>(true) != null) return "Grill";
+        if (station.GetComponentInChildren<AssemblyStation>(true) != null) return "Assembly Station";
+        return "station";
+    }
+
+    static Vector3 GetLayoutStationDestination(GameObject station, GridManager grid)
+    {
+        if (station == null || grid == null) return Vector3.zero;
+        Vector2 destination = GetLayoutTutorialStationBit(station) switch
+        {
+            LayoutFreezerMovedBit => new Vector2(-3.5f, 3.5f),
+            LayoutGrillMovedBit => new Vector2(-2.5f, 0.5f),
+            LayoutAssemblyMovedBit => new Vector2(-2f, 3.5f),
+            _ => new Vector2(station.transform.position.x, station.transform.position.z)
+        };
+        return new Vector3(destination.x, station.transform.position.y, destination.y);
+    }
+
+    bool TryGetFixedLayoutStationPlacement(GameObject station, out int startX,
+        out int startY, out int sizeX, out int sizeY)
+    {
+        startX = startY = 0;
+        sizeX = sizeY = 1;
+        GridManager grid = GridManager.Instance;
+        if (station == null || grid == null || grid.Nodes == null) return false;
+
+        if (!TryGetLayoutTutorialTargetCell(station, grid,
+                out startX, out startY, out sizeX, out sizeY))
+            return false;
+
+        StationInteractionTiles candidateHighlight = station.GetComponent<StationInteractionTiles>();
+        if (candidateHighlight == null)
+            candidateHighlight = station.GetComponentInChildren<StationInteractionTiles>(true);
+        Vector3 destination = grid.GetFootprintCenter(startX, startY, sizeX, sizeY);
+        destination.y = station.transform.position.y;
+        return grid.CanPlaceWithInteractionHighlight(startX, startY, sizeX, sizeY,
+            candidateHighlight, destination, station.transform.rotation, candidateHighlight);
+    }
+
+    bool TryGetLayoutTutorialTargetCell(GameObject station, GridManager grid,
+        out int startX, out int startY, out int sizeX, out int sizeY)
+    {
+        startX = startY = 0;
+        sizeX = sizeY = 1;
+        if (station == null || grid == null || grid.Nodes == null) return false;
+
+        PlacedBuildItem placed = station.GetComponent<PlacedBuildItem>();
+        BuildFootprint footprint = station.GetComponent<BuildFootprint>();
+        if (footprint != null)
+        {
+            // Use the placed instance's normalized footprint, matching the
+            // dimensions BuildPlacer and GridManager use when snapping it.
+            footprint.EnsureMatchesPlacedItem();
+            sizeX = Mathf.Max(1, footprint.sizeX);
+            sizeY = Mathf.Max(1, footprint.sizeY);
+        }
+        else
+        {
+            ItemDefinition definition = placed != null ? placed.itemDefinition : null;
+            GameObject prefab = definition != null && definition.prefab != null
+                ? definition.prefab : station;
+            BuildFootprint prefabFootprint = prefab.GetComponent<BuildFootprint>();
+            sizeX = Mathf.Max(1, Mathf.Max(definition != null ? definition.footprintX : 1,
+                prefabFootprint != null ? prefabFootprint.sizeX : 1));
+            sizeY = Mathf.Max(1, Mathf.Max(definition != null ? definition.footprintY : 1,
+                prefabFootprint != null ? prefabFootprint.sizeY : 1));
+        }
+
+        Quaternion rotation = station.transform.rotation;
+        int quarterTurns = Mathf.RoundToInt(rotation.eulerAngles.y / 90f) % 4;
+        if (quarterTurns == 1 || quarterTurns == 3)
+        {
+            int swap = sizeX;
+            sizeX = sizeY;
+            sizeY = swap;
+        }
+
+        Vector3 destination = GetLayoutStationDestination(station, grid);
+        return grid.TryGetFootprintOriginFromCenter(destination, sizeX, sizeY,
+            out startX, out startY);
+    }
+
+    void RefreshTutorialPlacementTileHighlights()
+    {
+        if (stepIndex < 0 || stepIndex >= Steps.Length)
+        {
+            HideTutorialPlacementTiles();
+            return;
+        }
+
+        if (IsFriesLineTutorial)
+        {
+            HideTutorialPlacementTiles();
+            return;
+        }
+
+        RefreshLayoutTutorialMoveProgress();
+
+        if (Steps[stepIndex].requireOptimizedLayout && !observingImprovedLayout
+            && !inheritedStationMoved)
+        {
+            GameObject moveTarget = FindLayoutTutorialMoveTarget();
+            BuildPlacer placer = FindFirstObjectByType<BuildPlacer>(FindObjectsInactive.Include);
+            if (placer != null && placer.IsDragging)
+                return;
+
+            if (moveTarget != null && TryGetFixedLayoutStationPlacement(moveTarget,
+                    out int x, out int y, out int sizeX, out int sizeY))
+            {
+                GridManager grid = GridManager.Instance;
+                layoutRecommendedMovePosition = grid.GetFootprintCenter(x, y, sizeX, sizeY);
+                layoutRecommendedMovePosition.y = moveTarget.transform.position.y;
+                StationInteractionTiles stationInteractionTiles = moveTarget.GetComponent<StationInteractionTiles>();
+                if (stationInteractionTiles == null)
+                    stationInteractionTiles = moveTarget.GetComponentInChildren<StationInteractionTiles>(true);
+                ShowTutorialLayoutPlacementBorder(moveTarget, x, y, sizeX, sizeY,
+                    stationInteractionTiles, layoutRecommendedMovePosition,
+                    moveTarget.transform.rotation);
+            }
+            else
+            {
+                HideTutorialPlacementTiles();
+            }
+            return;
+        }
+
+        if (!IsFriesLineTutorial || friesLineTutorialStage >= 7)
+        {
+            HideTutorialPlacementTiles();
+            return;
+        }
+
+        int stage = friesLinePlacementPending ? friesLinePendingStage : friesLineTutorialStage;
+        if (stage == 3)
+        {
+            // Keep the fryer step clear of extra empty-tile markers; normal
+            // placement feedback still shows which locations are valid.
+            HideTutorialPlacementTiles();
+            return;
+        }
+
+        if (stage == 1)
+        {
+            HideTutorialPlacementTiles();
+            return;
+        }
+
+        ItemDefinition item = GetFriesLinePlacementDefinition(stage);
+        if (item == null)
+        {
+            HideTutorialPlacementTiles();
+            return;
+        }
+
+        if (stage == 6 && item.placementSurface == ItemDefinition.PlacementSurface.Counter)
+        {
+            if (friesLineAssembler != null && TryFindCounterPlacement(item,
+                    friesLineAssembler.transform, out Vector3 position, out Vector2 size))
+                ShowTutorialCounterTile(position, size);
+            else
+                HideTutorialPlacementTiles();
+            return;
+        }
+
+        Transform anchor = GetFriesLinePlacementAnchor(stage);
+        if (anchor != null && TryFindFloorPlacement(item, anchor,
+                out int targetX, out int targetY, out int targetSizeX, out int targetSizeY))
+            ShowTutorialFloorTiles(targetX, targetY, targetSizeX, targetSizeY);
+        else
+            HideTutorialPlacementTiles();
+    }
+
+    ItemDefinition GetFriesLinePlacementDefinition(int stage)
+    {
+        switch (stage)
+        {
+            case 0:
+            case 5:
+                return FindBuildTutorialPantryItem();
+            case 2:
+                return FindTutorialStationItemDefinition<CuttingStation>();
+            case 3:
+                return FindTutorialStationItemDefinition<FryerStation>();
+            case 4:
+                return FindTutorialStationItemDefinition<AssemblyStation>();
+            case 6:
+                return FindTutorialStationItemDefinition<HeatLampStation>();
+            default:
+                return null;
+        }
+    }
+
+    Transform GetFriesLinePlacementAnchor(int stage)
+    {
+        Component station = stage switch
+        {
+            0 => (Component)FindTutorialPlacedStation<GrillStation>()
+                ?? FindTutorialPlacedStation<AssemblyStation>(),
+            2 => friesLinePotatoPantry,
+            3 => friesLineCutter,
+            4 => friesLineFryer,
+            5 => friesLineAssembler,
+            _ => null
+        };
+        return station != null ? station.transform : null;
+    }
+
+    static ItemDefinition FindTutorialStationItemDefinition<T>() where T : Component
+    {
+        InventoryManager inventory = FindFirstObjectByType<InventoryManager>(FindObjectsInactive.Include);
+        if (inventory == null || inventory.allItems == null) return null;
+        foreach (ItemDefinition item in inventory.allItems)
+            if (item != null && item.prefab != null
+                && item.prefab.GetComponentInChildren<T>(true) != null)
+                return item;
+        return null;
+    }
+
+    bool TryFindFloorPlacement(ItemDefinition definition, Transform anchor,
+        out int bestX, out int bestY, out int bestSizeX, out int bestSizeY)
+    {
+        return TryFindFloorPlacement(definition, null, anchor,
+            out bestX, out bestY, out bestSizeX, out bestSizeY);
+    }
+
+    bool TryFindFloorPlacement(ItemDefinition definition, GameObject movingStation,
+        Transform anchor, out int bestX, out int bestY, out int bestSizeX, out int bestSizeY)
+    {
+        bestX = bestY = 0;
+        bestSizeX = bestSizeY = 1;
+        GridManager grid = GridManager.Instance;
+        if (grid == null || grid.Nodes == null || anchor == null) return false;
+
+        GameObject prefab = definition != null ? definition.prefab : movingStation;
+        BuildFootprint footprint = prefab != null ? prefab.GetComponent<BuildFootprint>() : null;
+        int sizeX = Mathf.Max(1, Mathf.Max(definition != null ? definition.footprintX : 1,
+            footprint != null ? footprint.sizeX : 1));
+        int sizeY = Mathf.Max(1, Mathf.Max(definition != null ? definition.footprintY : 1,
+            footprint != null ? footprint.sizeY : 1));
+        Quaternion rotation;
+        if (movingStation != null)
+            rotation = movingStation.transform.rotation;
+        else
+        {
+            int quarterTurns = prefab != null
+                && prefab.GetComponentInChildren<AssemblyStation>(true) != null ? 0 : 2;
+            rotation = Quaternion.Euler(definition != null ? definition.placementEuler : Vector3.zero)
+                * Quaternion.Euler(0f, quarterTurns * 90f, 0f);
+        }
+        int rotationIndex = Mathf.RoundToInt(rotation.eulerAngles.y / 90f) % 4;
+        if (rotationIndex == 1 || rotationIndex == 3)
+        {
+            int swap = sizeX;
+            sizeX = sizeY;
+            sizeY = swap;
+        }
+
+        StationInteractionTiles candidateHighlight = movingStation != null
+            ? movingStation.GetComponent<StationInteractionTiles>()
+            : prefab != null ? prefab.GetComponentInChildren<StationInteractionTiles>(true) : null;
+        StationInteractionTiles ignoredHighlightOwner = movingStation != null
+            ? movingStation.GetComponent<StationInteractionTiles>() : null;
+        float bestDistance = float.PositiveInfinity;
+        Vector3 anchorPosition = anchor.position;
+        for (int x = 0; x <= grid.Width - sizeX; x++)
+        for (int y = 0; y <= grid.Height - sizeY; y++)
+        {
+            Vector3 center = grid.GetFootprintCenter(x, y, sizeX, sizeY);
+            center.y = grid.Origin.y;
+            if (!grid.CanPlaceWithInteractionHighlight(x, y, sizeX, sizeY,
+                    candidateHighlight, center, rotation, ignoredHighlightOwner))
+                continue;
+
+            float distance = (center - anchorPosition).sqrMagnitude;
+            if (distance >= bestDistance) continue;
+            bestDistance = distance;
+            bestX = x;
+            bestY = y;
+        }
+
+        if (float.IsPositiveInfinity(bestDistance)) return false;
+        bestSizeX = sizeX;
+        bestSizeY = sizeY;
+        return true;
+    }
+
+    bool TryFindCounterPlacement(ItemDefinition item, Transform anchor,
+        out Vector3 position, out Vector2 size)
+    {
+        position = Vector3.zero;
+        size = Vector2.one;
+        if (item == null || anchor == null) return false;
+        int span = Mathf.Max(1, item.counterSlotSpan);
+        CounterSurface[] surfaces = FindObjectsByType<CounterSurface>(FindObjectsInactive.Exclude,
+            FindObjectsSortMode.None);
+        float bestDistance = float.PositiveInfinity;
+        foreach (CounterSurface surface in surfaces)
+        {
+            if (surface == null) continue;
+            int slot = surface.GetNearestAvailableSlot(anchor.position, span);
+            if (slot < 0) continue;
+            Vector3 candidate = surface.GetSlotWorldCenter(slot, span);
+            float distance = (candidate - anchor.position).sqrMagnitude;
+            if (distance >= bestDistance) continue;
+            bestDistance = distance;
+            position = candidate + Vector3.up * 0.025f;
+            Vector2 slotSize = surface.GetSlotWorldSize(span);
+            size = new Vector2(Mathf.Max(0.1f, slotSize.x), Mathf.Max(0.1f, slotSize.y));
+        }
+        return !float.IsPositiveInfinity(bestDistance);
+    }
+
+    void ShowTutorialFloorTiles(int startX, int startY, int sizeX, int sizeY)
+    {
+        GridManager grid = GridManager.Instance;
+        if (grid == null) return;
+
+        HashSet<Vector2Int> highlightedCells = new HashSet<Vector2Int>();
+        for (int x = 0; x < sizeX; x++)
+        for (int y = 0; y < sizeY; y++)
+        {
+            int cellX = startX + x;
+            int cellY = startY + y;
+            if (cellX >= 0 && cellY >= 0 && cellX < grid.Width && cellY < grid.Height)
+                highlightedCells.Add(new Vector2Int(cellX, cellY));
+        }
+
+        int markerIndex = 0;
+        foreach (Vector2Int cell in highlightedCells)
+        {
+            GameObject marker = GetTutorialPlacementMarker(markerIndex++);
+            if (marker == null) continue;
+            SetTutorialPlacementMarkerBounds(marker, grid.CellToWorld(cell.x, cell.y),
+                new Vector2(grid.cellSize, grid.cellSize));
+            marker.SetActive(true);
+        }
+        HideTutorialPlacementMarkersFrom(markerIndex);
+    }
+
+    void ShowTutorialLayoutPlacementBorder(GameObject station, int startX, int startY,
+        int sizeX, int sizeY, StationInteractionTiles interactionTiles,
+        Vector3 interactionRootPosition, Quaternion interactionRootRotation)
+    {
+        GridManager grid = GridManager.Instance;
+        if (station == null || grid == null) return;
+
+        int minX = startX;
+        int minY = startY;
+        int maxX = startX + sizeX - 1;
+        int maxY = startY + sizeY - 1;
+        if (interactionTiles != null)
+        {
+            tutorialPlacementInteractionPositions.Clear();
+            interactionTiles.GetInteractionPositionsAt(interactionRootPosition,
+                interactionRootRotation, tutorialPlacementInteractionPositions);
+            bool flipGrillStandSide = GetLayoutTutorialStationBit(station) == LayoutGrillMovedBit;
+            foreach (Vector3 interactionPosition in tutorialPlacementInteractionPositions)
+            {
+                Vector3 tilePosition = interactionPosition;
+                if (flipGrillStandSide)
+                {
+                    tilePosition.x = interactionRootPosition.x * 2f - tilePosition.x;
+                    tilePosition.z = interactionRootPosition.z * 2f - tilePosition.z;
+                }
+                if (!grid.WorldToCell(tilePosition, out int cellX, out int cellY)) continue;
+                minX = Mathf.Min(minX, cellX);
+                minY = Mathf.Min(minY, cellY);
+                maxX = Mathf.Max(maxX, cellX);
+                maxY = Mathf.Max(maxY, cellY);
+            }
+        }
+
+        // One continuous rectangle encloses the station body and its worker
+        // tiles. This also outlines the otherwise empty corner for L-shaped
+        // assembly highlights.
+        int width = maxX - minX + 1;
+        int height = maxY - minY + 1;
+        GameObject marker = GetTutorialPlacementMarker(0);
+        if (marker != null)
+        {
+            Vector3 center = grid.GetFootprintCenter(minX, minY, width, height);
+            SetTutorialPlacementMarkerBounds(marker, center,
+                new Vector2(width * grid.cellSize, height * grid.cellSize));
+            marker.SetActive(true);
+        }
+        HideTutorialPlacementMarkersFrom(marker != null ? 1 : 0);
+    }
+
+    void ShowTutorialCounterTile(Vector3 position, Vector2 size)
+    {
+        GameObject marker = GetTutorialPlacementMarker(0);
+        if (marker != null)
+        {
+            SetTutorialPlacementMarkerBounds(marker, position, size);
+            marker.SetActive(true);
+        }
+        HideTutorialPlacementMarkersFrom(marker != null ? 1 : 0);
+    }
+
+    GameObject GetTutorialPlacementMarker(int index)
+    {
+        if (tutorialPlacementTileMarkerRoot == null)
+        {
+            tutorialPlacementTileMarkerRoot = new GameObject("Tutorial Placement Tile Highlights");
+            tutorialPlacementTileMarkerRoot.transform.SetParent(transform, false);
+        }
+
+        while (index >= tutorialPlacementTileMarkers.Count)
+        {
+            GameObject marker = new GameObject("Recommended Placement Tile Border");
+            marker.transform.SetParent(tutorialPlacementTileMarkerRoot.transform, false);
+            for (int bar = 0; bar < 4; bar++)
+            {
+                GameObject rail = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                rail.name = "Yellow Border Rail";
+                rail.transform.SetParent(marker.transform, false);
+                Collider collider = rail.GetComponent<Collider>();
+                if (collider != null) collider.enabled = false;
+                Renderer renderer = rail.GetComponent<Renderer>();
+                if (renderer != null)
+                {
+                    renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    renderer.receiveShadows = false;
+                    Material source = Resources.Load<Material>(HighlightMaterialResourcePath);
+                    if (source != null) renderer.sharedMaterial = source;
+                    if (tutorialPlacementTilePropertyBlock == null)
+                        tutorialPlacementTilePropertyBlock = new MaterialPropertyBlock();
+                    tutorialPlacementTilePropertyBlock.Clear();
+                    tutorialPlacementTilePropertyBlock.SetColor("_BaseColor", TutorialPlacementTileColor);
+                    tutorialPlacementTilePropertyBlock.SetColor("_Color", TutorialPlacementTileColor);
+                    renderer.SetPropertyBlock(tutorialPlacementTilePropertyBlock);
+                }
+            }
+            tutorialPlacementTileMarkers.Add(marker);
+        }
+
+        return tutorialPlacementTileMarkers[index];
+    }
+
+    static void SetTutorialPlacementMarkerBounds(GameObject marker, Vector3 center, Vector2 size)
+    {
+        if (marker == null) return;
+        const float thickness = 0.075f;
+        const float height = 0.16f;
+        marker.transform.SetPositionAndRotation(center + Vector3.up * 0.025f, Quaternion.identity);
+        float halfX = Mathf.Max(0.05f, size.x * 0.5f);
+        float halfZ = Mathf.Max(0.05f, size.y * 0.5f);
+        for (int i = 0; i < marker.transform.childCount; i++)
+        {
+            Transform rail = marker.transform.GetChild(i);
+            bool horizontal = i < 2;
+            bool positive = i % 2 == 0;
+            rail.localPosition = horizontal
+                ? new Vector3(0f, height * 0.5f, (positive ? 1f : -1f) * halfZ)
+                : new Vector3((positive ? 1f : -1f) * halfX, height * 0.5f, 0f);
+            rail.localScale = horizontal
+                ? new Vector3(size.x + thickness, height, thickness)
+                : new Vector3(thickness, height, size.y + thickness);
+        }
+    }
+
+    void HideTutorialPlacementMarkersFrom(int startIndex)
+    {
+        for (int i = Mathf.Max(0, startIndex); i < tutorialPlacementTileMarkers.Count; i++)
+            if (tutorialPlacementTileMarkers[i] != null)
+                tutorialPlacementTileMarkers[i].SetActive(false);
+    }
+
+    void HideTutorialPlacementTiles()
+    {
+        HideTutorialPlacementMarkersFrom(0);
     }
 
     string GetFreezerWalkthroughText(FreezerWalkthroughPhase phase)
@@ -5349,8 +6169,8 @@ public class OnboardingTutorial : MonoBehaviour
         {
             BuildStationActionBar actionBar = FindFirstObjectByType<BuildStationActionBar>(
                 FindObjectsInactive.Include);
-            if (actionBar != null && actionBar.PlacementInstructionTarget != null)
-                FocusTutorialControl(actionBar.PlacementInstructionTarget);
+            HighlightPlacementInstructionWithoutArrow(
+                actionBar != null ? actionBar.PlacementInstructionTarget : null);
             return;
         }
 
@@ -5383,6 +6203,7 @@ public class OnboardingTutorial : MonoBehaviour
         nextControlHighlightRefresh = Time.unscaledTime + 0.25f;
         ClearControlHighlights();
         calloutTarget = null;
+        RefreshTutorialPlacementTileHighlights();
         var step = Steps[stepIndex];
         if (IsMilestoneTwoLesson)
         {
@@ -5404,14 +6225,14 @@ public class OnboardingTutorial : MonoBehaviour
             RefreshOptimizationLesson();
             return;
         }
-        if (IsFirstDayRecipeReview)
-        {
-            RefreshFirstDayRecipeReview();
-            return;
-        }
         if (IsFriesLineTutorial)
         {
             RefreshFriesLineTutorialHighlight();
+            return;
+        }
+        if (step.requireShakeFlow)
+        {
+            ClearHighlight();
             return;
         }
 
@@ -5788,6 +6609,7 @@ public class OnboardingTutorial : MonoBehaviour
         if (!running)
         {
             ClearControlHighlights();
+            HideTutorialPlacementTiles();
             SetFastForwardHelpVisible(false);
             if (pendingStart && !IsComplete)
                 TryBegin();
@@ -5850,6 +6672,7 @@ public class OnboardingTutorial : MonoBehaviour
         RefreshControlHighlights();
         UpdateControlHighlightPulse();
         UpdateFastForwardHelpCard();
+        UpdateFastForwardRecommendationCard();
         if (Steps[stepIndex].requireStationChecklist)
             RefreshStationChecklist();
         if (Steps[stepIndex].requireOptimizedLayout)
@@ -5963,11 +6786,6 @@ public class OnboardingTutorial : MonoBehaviour
     void ShowMilestoneOneIntroStep()
     {
         stepIndex = milestoneOneIntroProgress;
-        if (IsFirstDayRecipeReview)
-        {
-            firstDayFriesReviewed = false;
-            firstDayShakeReviewed = false;
-        }
         ShowStep();
     }
 
@@ -6607,7 +7425,7 @@ public class OnboardingTutorial : MonoBehaviour
             if (onboardingReview)
             {
                 tutorialStationHealthReviewed = true;
-                SetLayoutTutorialText("Open <b>Kitchen</b> and choose <b>Stations</b> to move a station.");
+                SetLayoutTutorialText("You can move a station from any Kitchen tab: select its model, then click <b>Move</b>.");
             }
             else
             {
@@ -7168,6 +7986,15 @@ public class OnboardingTutorial : MonoBehaviour
         HighlightControl(control);
     }
 
+    void HighlightPlacementInstructionWithoutArrow(Component control)
+    {
+        ClearHighlight();
+        calloutTarget = null;
+        if (control == null || !control.gameObject.activeInHierarchy) return;
+        HighlightControl(control);
+        calloutTarget = null;
+    }
+
     static ItemDefinition GetTutorialIngredient(int index, CustomerOrderConfig config)
     {
         if (config == null) return null;
@@ -7474,6 +8301,7 @@ public class OnboardingTutorial : MonoBehaviour
     {
         ClearTutorialCustomerFollow();
         StopFollowingSupplyDelivery();
+        HideTutorialPlacementTiles();
         if (tutorialTypewriterVoiceSource != null)
             tutorialTypewriterVoiceSource.Stop();
         SetFlowLinkingVideoVisible(false);
@@ -7492,6 +8320,7 @@ public class OnboardingTutorial : MonoBehaviour
             && panelDragHandle != null && fastForwardHelpDragHandle != null
             && fastForwardHelpCard != null && fastForwardHelpArrow != null
             && fastForwardRateHelpArrow != null
+            && tutorialPatienceTipCard != null
             && nextButton.transform.IsChildOf(panel.transform))
         {
             EnsureFlowLinkingVideoUi();
@@ -7649,6 +8478,8 @@ public class OnboardingTutorial : MonoBehaviour
         ISEGlossaryLinkHandler.Attach(gusDialogueText);
         calloutArrow = CreateCalloutArrow(canvasRoot.transform);
         CreateFastForwardHelpCard(canvasRoot.transform);
+        CreateFastForwardRecommendationCard(canvasRoot.transform);
+        CreateTutorialCustomerPatienceCard(canvasRoot.transform);
         GameUITheme.ApplyToCanvas(canvas);
     }
 
@@ -7822,6 +8653,155 @@ public class OnboardingTutorial : MonoBehaviour
         fastForwardHelpCard.SetActive(false);
     }
 
+    void CreateFastForwardRecommendationCard(Transform parent)
+    {
+        fastForwardRecommendationCard = new GameObject("FastForwardRecommendationCard",
+            typeof(RectTransform), typeof(Image), typeof(Outline), typeof(CanvasGroup));
+        fastForwardRecommendationCard.transform.SetParent(parent, false);
+        fastForwardRecommendationCardRect = fastForwardRecommendationCard.transform as RectTransform;
+        fastForwardRecommendationCardRect.anchorMin = fastForwardRecommendationCardRect.anchorMax
+            = fastForwardRecommendationCardRect.pivot = new Vector2(0.5f, 0.5f);
+        fastForwardRecommendationCardRect.sizeDelta = new Vector2(176f, 42f);
+
+        Image background = fastForwardRecommendationCard.GetComponent<Image>();
+        background.color = new Color(0.08f, 0.09f, 0.12f, 0.96f);
+        background.raycastTarget = false;
+        Outline outline = fastForwardRecommendationCard.GetComponent<Outline>();
+        outline.effectColor = new Color(1f, 0.76f, 0.20f, 0.95f);
+        outline.effectDistance = new Vector2(2f, 2f);
+        outline.useGraphicAlpha = true;
+        CanvasGroup group = fastForwardRecommendationCard.GetComponent<CanvasGroup>();
+        group.interactable = false;
+        group.blocksRaycasts = false;
+
+        var labelObject = new GameObject("RecommendationText", typeof(RectTransform),
+            typeof(TextMeshProUGUI));
+        labelObject.transform.SetParent(fastForwardRecommendationCard.transform, false);
+        RectTransform labelRect = labelObject.transform as RectTransform;
+        labelRect.anchorMin = Vector2.zero;
+        labelRect.anchorMax = Vector2.one;
+        labelRect.offsetMin = new Vector2(8f, 2f);
+        labelRect.offsetMax = new Vector2(-8f, -2f);
+        TextMeshProUGUI label = labelObject.GetComponent<TextMeshProUGUI>();
+        label.text = "10x is recommended";
+        label.fontSize = 15f;
+        label.fontStyle = FontStyles.Bold;
+        label.color = new Color(1f, 0.84f, 0.40f, 1f);
+        label.alignment = TextAlignmentOptions.Center;
+        label.textWrappingMode = TextWrappingModes.NoWrap;
+        label.raycastTarget = false;
+        if (TMP_Settings.defaultFontAsset != null)
+            label.font = TMP_Settings.defaultFontAsset;
+
+        fastForwardRecommendationCard.SetActive(false);
+        fastForwardRecommendationCard.transform.SetAsLastSibling();
+    }
+
+    void CreateTutorialCustomerPatienceCard(Transform parent)
+    {
+        tutorialPatienceTipCard = new GameObject("CustomerPatienceTutorialCard",
+            typeof(RectTransform), typeof(Image), typeof(Outline),
+            typeof(VerticalLayoutGroup), typeof(CanvasGroup));
+        tutorialPatienceTipCard.transform.SetParent(parent, false);
+        tutorialPatienceTipCardRect = tutorialPatienceTipCard.transform as RectTransform;
+        tutorialPatienceTipCardRect.anchorMin = tutorialPatienceTipCardRect.anchorMax
+            = tutorialPatienceTipCardRect.pivot = new Vector2(0.5f, 0.5f);
+        tutorialPatienceTipCardRect.sizeDelta = new Vector2(390f, 152f);
+
+        Image background = tutorialPatienceTipCard.GetComponent<Image>();
+        background.color = new Color(0.08f, 0.09f, 0.12f, 0.985f);
+        background.raycastTarget = false;
+        Outline outline = tutorialPatienceTipCard.GetComponent<Outline>();
+        outline.effectColor = GameUITheme.Accent;
+        outline.effectDistance = new Vector2(2f, -2f);
+        outline.useGraphicAlpha = false;
+
+        CanvasGroup group = tutorialPatienceTipCard.GetComponent<CanvasGroup>();
+        group.interactable = false;
+        group.blocksRaycasts = false;
+
+        VerticalLayoutGroup layout = tutorialPatienceTipCard.GetComponent<VerticalLayoutGroup>();
+        layout.padding = new RectOffset(18, 18, 14, 14);
+        layout.spacing = 8f;
+        layout.childAlignment = TextAnchor.MiddleLeft;
+        layout.childControlWidth = true;
+        layout.childControlHeight = true;
+        layout.childForceExpandWidth = true;
+        layout.childForceExpandHeight = false;
+
+        tutorialPatienceTipTitle = CreateLabel(tutorialPatienceTipCard.transform,
+            "CUSTOMER PATIENCE", 17f, FontStyles.Bold, GameUITheme.Accent);
+        tutorialPatienceTipTitle.alignment = TextAlignmentOptions.Left;
+        tutorialPatienceTipTitle.raycastTarget = false;
+
+        tutorialPatienceTipBody = CreateLabel(tutorialPatienceTipCard.transform,
+            "The circle above customers head is there patience, don't let it run out or they will leave!",
+            21f, FontStyles.Normal, new Color(0.94f, 0.95f, 0.98f));
+        tutorialPatienceTipBody.alignment = TextAlignmentOptions.Left;
+        tutorialPatienceTipBody.textWrappingMode = TextWrappingModes.Normal;
+        tutorialPatienceTipBody.enableAutoSizing = true;
+        tutorialPatienceTipBody.fontSizeMin = 18f;
+        tutorialPatienceTipBody.fontSizeMax = 21f;
+        tutorialPatienceTipBody.overflowMode = TextOverflowModes.Ellipsis;
+        tutorialPatienceTipBody.raycastTarget = false;
+
+        tutorialPatienceTipCard.SetActive(false);
+        tutorialPatienceTipCard.transform.SetAsLastSibling();
+    }
+
+    void UpdateFastForwardRecommendationCard()
+    {
+        bool shouldShow = running && stepIndex == 2 && baselinePracticeRunStarted
+            && !BaselinePracticeRunComplete && !tutorialUnlockContinuePending;
+        if (fastForwardRecommendationCard == null) return;
+        if (!shouldShow)
+        {
+            if (fastForwardRecommendationCard.activeSelf)
+                fastForwardRecommendationCard.SetActive(false);
+            return;
+        }
+
+        if (cachedTutorialTimeControls == null)
+            cachedTutorialTimeControls = FindFirstObjectByType<GameTimeUI>(FindObjectsInactive.Exclude);
+        GameTimeUI timeControls = cachedTutorialTimeControls;
+        RectTransform fastButton = timeControls != null && timeControls.fastForwardButton != null
+            ? timeControls.fastForwardButton.transform as RectTransform : null;
+        RectTransform rateButton = timeControls != null && timeControls.fastForwardRateButton != null
+            ? timeControls.fastForwardRateButton.transform as RectTransform : null;
+        RectTransform rootRect = canvasRoot != null ? canvasRoot.transform as RectTransform : null;
+        if (fastButton == null || rootRect == null || !fastButton.gameObject.activeInHierarchy
+            || !TryGetScreenLocalBounds(fastButton, rootRect, fastForwardButtonCorners, out Rect fastBounds))
+        {
+            if (fastForwardRecommendationCard.activeSelf)
+                fastForwardRecommendationCard.SetActive(false);
+            return;
+        }
+
+        Rect controlBounds = fastBounds;
+        if (rateButton != null && rateButton.gameObject.activeInHierarchy
+            && TryGetScreenLocalBounds(rateButton, rootRect, fastForwardRateButtonCorners, out Rect rateBounds))
+        {
+            controlBounds = Rect.MinMaxRect(Mathf.Min(fastBounds.xMin, rateBounds.xMin),
+                Mathf.Min(fastBounds.yMin, rateBounds.yMin),
+                Mathf.Max(fastBounds.xMax, rateBounds.xMax),
+                Mathf.Max(fastBounds.yMax, rateBounds.yMax));
+        }
+
+        Vector2 cardSize = fastForwardRecommendationCardRect.sizeDelta;
+        const float gap = 10f;
+        float cardX = controlBounds.xMax + gap + cardSize.x * 0.5f;
+        if (cardX + cardSize.x * 0.5f > rootRect.rect.xMax - 8f)
+            cardX = controlBounds.xMin - gap - cardSize.x * 0.5f;
+        cardX = Mathf.Clamp(cardX, rootRect.rect.xMin + cardSize.x * 0.5f + 8f,
+            rootRect.rect.xMax - cardSize.x * 0.5f - 8f);
+        float cardY = Mathf.Clamp(controlBounds.center.y,
+            rootRect.rect.yMin + cardSize.y * 0.5f + 8f,
+            rootRect.rect.yMax - cardSize.y * 0.5f - 8f);
+        fastForwardRecommendationCardRect.anchoredPosition = new Vector2(cardX, cardY);
+        if (!fastForwardRecommendationCard.activeSelf)
+            fastForwardRecommendationCard.SetActive(true);
+    }
+
     void UpdateFastForwardHelpCard()
     {
         bool validTutorialStep = running && stepIndex >= 0 && stepIndex < Steps.Length
@@ -7882,10 +8862,16 @@ public class OnboardingTutorial : MonoBehaviour
                 fastForwardHelpCardRect.anchoredPosition = cardPosition;
         }
 
-        PositionSpecificCalloutArrow(fastForwardHelpArrow, fastBounds.center, fastBounds,
-            placeArrowBelowTarget: true);
-        PositionSpecificCalloutArrow(fastForwardRateHelpArrow, rateBounds.center, rateBounds,
-            placeArrowBelowTarget: false);
+        if (fastForwardArrowDismissed)
+            fastForwardHelpArrow.gameObject.SetActive(false);
+        else
+            PositionSpecificCalloutArrow(fastForwardHelpArrow, fastBounds.center, fastBounds,
+                placeArrowBelowTarget: true);
+        if (fastForwardRateArrowDismissed)
+            fastForwardRateHelpArrow.gameObject.SetActive(false);
+        else
+            PositionSpecificCalloutArrow(fastForwardRateHelpArrow, rateBounds.center, rateBounds,
+                placeArrowBelowTarget: false);
     }
 
     void SetFastForwardHelpVisible(bool visible)

@@ -978,7 +978,6 @@ public class IngredientsOrderUI : MonoBehaviour
             if (expandedLabel != null) expandedLabel.text = "HIDE  ▲";
         }
         CreateRecipeDetails(menu, product, card.transform, openDetails);
-        if (openDetails && !locked) OnboardingTutorial.NotifyFirstDayRecipeReviewed(product);
         return card.transform;
     }
 
@@ -1022,7 +1021,6 @@ public class IngredientsOrderUI : MonoBehaviour
         details.gameObject.SetActive(open);
         if (chevron != null) chevron.text = open ? "HIDE  ▲" : "DETAILS  ▼";
         LayoutRebuilder.MarkLayoutForRebuild(recipeChartContainer as RectTransform);
-        if (open) OnboardingTutorial.NotifyFirstDayRecipeReviewed(product);
         Sfx.Play(SfxId.UiClick);
     }
 

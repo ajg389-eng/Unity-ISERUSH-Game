@@ -75,12 +75,13 @@ public static class GuidebookPages
             "ISE Glossary",
             "ISE basics",
             "<b>ISE / Industrial and Systems Engineering</b>: Improving how people, materials, equipment, and work fit together.\n\n" +
+            "<b>Facility layout</b>: How work areas, stations, and equipment are arranged in a facility.\n\n" +
             "<b>System</b>: Connected parts working together toward an outcome.\n\n" +
             "<b>Process</b>: Steps that turn inputs into an output.\n\n" +
             "<b>Flow</b>: The path work follows through a process.\n\n" +
             "<b>Demand</b>: The amount or rate customers want.\n\n" +
             "<b>Capacity</b>: The amount or rate a resource can produce.",
-            "ISE", "industrial and systems engineering", "system", "systems", "process", "processes", "flow", "flows", "demand", "capacity"),
+            "ISE", "industrial and systems engineering", "facility layout", "facility layouts", "system", "systems", "process", "processes", "flow", "flows", "demand", "capacity"),
         new Page(
             "ISE Glossary",
             "Production basics",

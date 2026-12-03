@@ -11,7 +11,8 @@ public static class ISEVocabularyHighlighter
     static readonly Regex Vocabulary = new Regex(
         @"\b(?:ISE|industrial\s+(?:(?:&|and)\s+)?systems?\s+engineering|"
         + @"systems?\s+engineering|systems?|process(?:es)?|flows?|demand|capacity|"
-        + @"bottlenecks?|throughput|queues?|work\s+in\s+process|continuous\s+improvement)\b",
+        + @"bottlenecks?|throughput|queues?|work\s+in\s+process|continuous\s+improvement|"
+        + @"facility\s+layouts?)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static string Highlight(string text)

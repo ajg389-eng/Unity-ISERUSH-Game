@@ -55,6 +55,7 @@ public sealed class ISEGlossaryLinkHandler : MonoBehaviour, IPointerClickHandler
         if (term.Length == 0) return;
 
         GuidebookUI.MarkGlossaryTermDiscovered(term);
+        OnboardingTutorial.NotifyTutorialGlossaryWordClicked(term);
 
         PauseMenuUI pauseMenu = PauseMenuUI.Instance;
         if (pauseMenu == null)

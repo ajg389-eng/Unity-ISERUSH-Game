@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 /// <summary>
 /// Global tutorial voice event bus. Raise events from anywhere:
@@ -7,10 +8,28 @@ using System;
 public static class TutorialVoiceEvents
 {
     public static event Action<string> OnEvent;
+    public static event Action<string, UnityEngine.GameObject> OnObjectEvent;
 
     public static void Raise(string eventId)
     {
         if (string.IsNullOrEmpty(eventId)) return;
+        OnEvent?.Invoke(eventId);
+    }
+
+    public static void Raise(string eventId, UnityEngine.GameObject source)
+    {
+        if (string.IsNullOrEmpty(eventId)) return;
+        OnObjectEvent?.Invoke(eventId, source);
+        OnEvent?.Invoke(eventId);
+    }
+
+    public static void Raise(string eventId, IEnumerable<UnityEngine.GameObject> sources)
+    {
+        if (string.IsNullOrEmpty(eventId)) return;
+        if (sources != null)
+            foreach (UnityEngine.GameObject source in sources)
+                if (source != null)
+                    OnObjectEvent?.Invoke(eventId, source);
         OnEvent?.Invoke(eventId);
     }
 }

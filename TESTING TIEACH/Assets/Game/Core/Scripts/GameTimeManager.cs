@@ -38,9 +38,9 @@ public class GameTimeManager : MonoBehaviour
     [Tooltip("Real seconds per in-game hour at 1x speed.")]
     public float realSecondsPerGameHour = 60f;
     [Tooltip("Fallback rate used only if the fast-forward rate list is empty. Configure fastForwardRates for the rate selector.")]
-    public float fastForwardTimeScale = 3f;
+    public float fastForwardTimeScale = 2f;
     [Tooltip("Rates cycled through by the fast-forward button. Normal speed remains available on Play.")]
-    public float[] fastForwardRates = { 2f, 3f, 5f, 10f };
+    public float[] fastForwardRates = { 2f, 10f };
     [Tooltip("Unity time scale for debug super-speed.")]
     public float superFastTimeScale = 20f;
     [Tooltip("Pause automatically when the shift ends.")]

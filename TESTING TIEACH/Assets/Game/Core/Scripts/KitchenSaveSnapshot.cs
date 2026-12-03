@@ -6,7 +6,7 @@ using UnityEngine;
 [Serializable]
 public class KitchenSaveSnapshot
 {
-    public const int CurrentVersion = 62;
+    public const int CurrentVersion = 63;
     public int version = CurrentVersion, day, cash, width, height, milestone, tutorialStep, appearanceTheme;
     public int milestoneProgressionVersion;
     public int supplierCapacityTierIndex;
@@ -37,6 +37,7 @@ public class KitchenSaveSnapshot
     public int tutorialAnalyticsStage = -1;
     public float tutorialBaselineRate, tutorialTargetRate;
     public bool tutorialStationMoved;
+    public int tutorialLayoutMovedStationMask;
     public bool milestoneOneBottleneckLessonDone;
     public bool milestoneOneAnalyticsLessonDone;
     public bool milestoneTwoPlanningReviewed;
@@ -145,6 +146,8 @@ public class KitchenSaveSnapshot
         s.tutorialBaselineRate = OnboardingTutorial.Instance != null ? OnboardingTutorial.Instance.TutorialBaselineRateForSave : 0f;
         s.tutorialTargetRate = OnboardingTutorial.Instance != null ? OnboardingTutorial.Instance.TutorialTargetRateForSave : 0f;
         s.tutorialStationMoved = OnboardingTutorial.Instance != null && OnboardingTutorial.Instance.TutorialStationMovedForSave;
+        s.tutorialLayoutMovedStationMask = OnboardingTutorial.Instance != null
+            ? OnboardingTutorial.Instance.LayoutMovedStationMaskForSave : 0;
         s.milestoneOneBottleneckLessonDone = OnboardingTutorial.Instance != null
             && OnboardingTutorial.Instance.MilestoneOneBottleneckLessonDoneForSave;
         s.milestoneOneAnalyticsLessonDone = OnboardingTutorial.Instance != null
@@ -597,7 +600,7 @@ public class KitchenSaveSnapshot
             KitchenInventory.Instance.ClearAllStock();
             KitchenInventory.Instance.ClearAllSupplySettings();
             int restoredSupplierTier;
-            if (version >= CurrentVersion)
+            if (version >= 62)
                 restoredSupplierTier = supplierCapacityTierIndex;
             else
             {
@@ -975,7 +978,8 @@ public class KitchenSaveSnapshot
                 version >= 60 && workerLessonFlowIndex >= 0 && workerLessonFlowIndex < pm.productionFlows.Count
                     ? pm.productionFlows[workerLessonFlowIndex] : null,
                 milestoneTwoPlanningReviewed, supplyLessonPlanningReviewed, supplyLessonDeliveryArrived,
-                optimizationLessonDone);
+                optimizationLessonDone,
+                version >= 63 ? tutorialLayoutMovedStationMask : 0);
         return true;
     }
 

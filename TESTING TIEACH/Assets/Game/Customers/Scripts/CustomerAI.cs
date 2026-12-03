@@ -611,6 +611,7 @@ public class CustomerAI : MonoBehaviour
 
         if (patienceMeter != null)
             patienceMeter.Begin(patienceDuration, OnPatienceExpired);
+        OnboardingTutorial.NotifyTutorialCustomerPatienceStarted(this);
     }
 
     void StopPatienceMeter()
